@@ -162,7 +162,7 @@ export function ClientForm({
                 name="canActForTenants"
                 defaultChecked={Boolean(defaults?.canActForTenants)}
               />
-              Platform key: may send SMS as any other client (X-Act-As-Tenant)
+              Platform key: may send email and SMS as any other client (X-Act-As-Tenant)
             </span>
           </label>
         ) : null}

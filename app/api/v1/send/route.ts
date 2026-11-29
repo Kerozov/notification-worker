@@ -1,8 +1,5 @@
 import { NextRequest } from "next/server";
-import {
-  resolveTenantFromRequest,
-  unauthorizedResponse,
-} from "@/lib/auth/tenant";
+import { resolveSmsTenant, smsTenantErrorResponse } from "@/lib/auth/sms-tenant";
 import {
   checkTenantJobRateLimit,
   rateLimitResponse,
@@ -19,11 +16,15 @@ import { emailJobNeedsDispatch } from "@/lib/jobs/campaign";
 export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
-  const tenant = await resolveTenantFromRequest(request);
+  // Same as SMS: a platform key with X-Act-As-Tenant sends as that client
+  // (their default sender, their stats and limits).
+  const resolved = await resolveSmsTenant(request);
 
-  if (!tenant) {
-    return unauthorizedResponse();
+  if (!resolved.ok) {
+    return smsTenantErrorResponse(resolved);
   }
+
+  const { tenant } = resolved;
 
   const rateLimit = await checkTenantJobRateLimit(tenant.id);
 

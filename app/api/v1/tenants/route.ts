@@ -35,6 +35,7 @@ export async function GET(request: NextRequest) {
         name: tenant.name,
         smsReady: tenant.notifier_configured,
         sender: tenant.default_sms_sender,
+        emailFrom: tenant.default_from,
       })),
     });
   } catch (error) {
