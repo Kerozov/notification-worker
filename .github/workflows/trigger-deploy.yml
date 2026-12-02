@@ -1,8 +1,8 @@
 name: Trigger.dev deploy
 
 # Tasks under src/trigger/ (per-job sends and the 5-minute safety-net drain)
-# only change in Trigger.dev after a deploy. This runs it on every push that
-# touches them, and by hand from the Actions tab ("Run workflow").
+# only change in Trigger.dev after a deploy. Pushes that change the tasks or
+# their shared code and dependencies redeploy them automatically.
 # Needs the repo secret TRIGGER_ACCESS_TOKEN (Trigger.dev → Account →
 # Personal Access Tokens).
 
@@ -12,7 +12,11 @@ on:
     paths:
       - "src/trigger/**"
       - "trigger.config.ts"
-      - "lib/trigger/**"
+      - "lib/**"
+      - "package.json"
+      - "bun.lock"
+      - ".nvmrc"
+      - "tsconfig.json"
       - ".github/workflows/trigger-deploy.yml"
   workflow_dispatch:
 
