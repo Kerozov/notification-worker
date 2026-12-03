@@ -8,9 +8,10 @@ export function ZeptoNotice({ zepto }: { zepto: DomainsReport["zepto"] }) {
     return (
       <section className={styles.infoBanner}>
         DKIM ключът е само в ZeptoMail → Mail Agents → Domains, затова тук е „?“.
-        Bounce и DMARC се проверяват директно в DNS. За да се вижда и DKIM, сложи{" "}
+        Bounce и DMARC се проверяват директно в DNS. За да се вижда и DKIM, копирай{" "}
         <code>ZEPTOMAIL_OAUTH_CLIENT_ID</code>, <code>ZEPTOMAIL_OAUTH_CLIENT_SECRET</code> и{" "}
-        <code>ZEPTOMAIL_OAUTH_REFRESH_TOKEN</code> във Vercel (виж README).
+        <code>ZEPTOMAIL_OAUTH_REFRESH_TOKEN</code> от проекта funnel-brand във Vercel в този и
+        направи redeploy.
       </section>
     );
   }

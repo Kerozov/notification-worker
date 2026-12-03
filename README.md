@@ -100,17 +100,11 @@ Optional env:
   domain also needs `*._report._dmarc` TXT `v=DMARC1`.
 - `ZEPTOMAIL_BOUNCE_CNAME` — the bounce target (e.g. `cluster89.zeptomail.eu`) when no domain has it yet.
 - `ZEPTOMAIL_OAUTH_CLIENT_ID`, `ZEPTOMAIL_OAUTH_CLIENT_SECRET`, `ZEPTOMAIL_OAUTH_REFRESH_TOKEN` — without them DKIM
-  shows "?", because only ZeptoMail knows each domain's selector and key. `ZEPTOMAIL_OAUTH_DC` is `eu` for an EU
-  account (read from `ZEPTOMAIL_API_URL` when that names `.eu`).
+  shows "?", because only ZeptoMail knows each domain's selector and key. `ZEPTOMAIL_DATA_CENTER` is `EU` when unset.
 
-Getting the OAuth values (EU account; use `.com` hosts for a US one):
-
-1. https://api-console.zoho.eu → **Add Client** → **Self Client** → copy Client ID and Client Secret.
-2. **Generate Code** tab: scope `Zeptomail.Domains.READ`, duration 10 minutes → copy the code.
-3. Within those 10 minutes:
-   `curl -X POST https://accounts.zoho.eu/oauth/v2/token -d grant_type=authorization_code -d client_id=… -d client_secret=… -d code=…`
-   → copy `refresh_token` from the answer.
-4. Put the three values in Vercel env (never in the repo) and redeploy.
+These are the same names and the same Zoho app ("FunnelBrand Domains") that FunnelBrand uses: copy the three values
+from the funnel-brand project's environment variables in Vercel to this one, then redeploy. The worker only reads
+domains (list + details on `https://zeptomail.zoho.<dc>/v1.1/domains`); it never adds, changes or verifies one.
 
 ## API
 
