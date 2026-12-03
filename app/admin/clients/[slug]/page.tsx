@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { peekRevealedApiKey } from "@/lib/auth/admin-flash";
 import { hasAdminSession } from "@/lib/auth/admin";
@@ -6,6 +7,7 @@ import { listWebinarRegistrations } from "@/lib/sms/webinar-history";
 import { getTenantBySlug, listTenantExtraKeys } from "@/lib/tenants/store";
 import styles from "../../admin.module.css";
 import { AdminShell } from "../../shell";
+import { ClientDomains, ClientDomainsLoading } from "../../domains/client-domains";
 import {
   ApiKeyReveal,
   ClientForm,
@@ -103,6 +105,20 @@ export default async function EditClientPage({
             notifierWebinarId: tenant.notifier_webinar_id ?? null,
           }}
         />
+      </section>
+
+      <section className={styles.section}>
+        <div className={styles.sectionHeader}>
+          <div>
+            <h2 className={styles.sectionTitle}>Имейл домейн</h2>
+            <p className={styles.sectionHint}>
+              DKIM, bounce (SPF) и DMARC в DNS — какво да добави клиентът и проверка на живо
+            </p>
+          </div>
+        </div>
+        <Suspense fallback={<ClientDomainsLoading />}>
+          <ClientDomains slug={tenant.slug} />
+        </Suspense>
       </section>
 
       <section className={styles.section}>

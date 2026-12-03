@@ -1,7 +1,7 @@
 import Link from "next/link";
 import styles from "./admin.module.css";
 
-export type AdminNavTab = "overview" | "email" | "sms" | "overdue" | "clients";
+export type AdminNavTab = "overview" | "email" | "sms" | "overdue" | "clients" | "domains";
 
 export function AdminNav({
   active,
@@ -46,6 +46,7 @@ export function AdminNav({
       count: overdue,
     },
     { id: "clients", href: "/admin/clients", label: "Clients" },
+    { id: "domains", href: "/admin/domains", label: "Домейни" },
   ];
 
   return (

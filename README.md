@@ -79,6 +79,39 @@ plus the recipient address — no per-recipient provider id needed.
 merge tags inside headers, so each such recipient goes in a ZeptoMail request of their own; recipients without the link are
 still batched by 50. `EMAIL_LIST_UNSUBSCRIBE=off` turns the headers off and batches everyone again.
 
+### Sending domains (admin → Домейни)
+
+`/admin/domains` lists every domain the clients send from (tenant `default_from`, the `from` of the last 90 days of
+email jobs, and every domain in the ZeptoMail account) and checks three DNS records over DNS-over-HTTPS:
+
+| Record | Where | Checked against |
+| --- | --- | --- |
+| DKIM | TXT at the selector ZeptoMail gives the domain | the public key from the ZeptoMail API |
+| Bounce / SPF | CNAME `bounce-zem.<domain>` | the ZeptoMail target (API, else the one most domains use, else `ZEPTOMAIL_BOUNCE_CNAME`) |
+| DMARC | TXT `_dmarc.<domain>` | exactly one `v=DMARC1` record |
+
+"Провери" looks one domain up again; "Какво да попълня" shows the records to add, with copy buttons and a ready
+message for the client. The same table is on each client's page. Nothing is written anywhere: the client adds the
+records at their DNS host.
+
+Optional env:
+
+- `DMARC_REPORT_EMAIL` — adds `rua=mailto:<it>` to the suggested DMARC record. If it is on another domain, that
+  domain also needs `*._report._dmarc` TXT `v=DMARC1`.
+- `ZEPTOMAIL_BOUNCE_CNAME` — the bounce target (e.g. `cluster89.zeptomail.eu`) when no domain has it yet.
+- `ZEPTOMAIL_OAUTH_CLIENT_ID`, `ZEPTOMAIL_OAUTH_CLIENT_SECRET`, `ZEPTOMAIL_OAUTH_REFRESH_TOKEN` — without them DKIM
+  shows "?", because only ZeptoMail knows each domain's selector and key. `ZEPTOMAIL_OAUTH_DC` is `eu` for an EU
+  account (read from `ZEPTOMAIL_API_URL` when that names `.eu`).
+
+Getting the OAuth values (EU account; use `.com` hosts for a US one):
+
+1. https://api-console.zoho.eu → **Add Client** → **Self Client** → copy Client ID and Client Secret.
+2. **Generate Code** tab: scope `Zeptomail.Domains.READ`, duration 10 minutes → copy the code.
+3. Within those 10 minutes:
+   `curl -X POST https://accounts.zoho.eu/oauth/v2/token -d grant_type=authorization_code -d client_id=… -d client_secret=… -d code=…`
+   → copy `refresh_token` from the answer.
+4. Put the three values in Vercel env (never in the repo) and redeploy.
+
 ## API
 
 All tenant endpoints require:
