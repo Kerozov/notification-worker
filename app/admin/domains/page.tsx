@@ -36,7 +36,7 @@ export default async function DomainsPage() {
         </div>
       </header>
 
-      <ZeptoNotice zepto={report.zepto} />
+      <ZeptoNotice zepto={report.zepto} connect />
 
       <section className={styles.section}>
         <div className={styles.sectionHeader}>

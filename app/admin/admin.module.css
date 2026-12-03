@@ -2205,3 +2205,47 @@ a.copyValue:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.zeptoConnectWrap {
+  margin-top: 0.75rem;
+}
+
+.zeptoConnect {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 34rem;
+  color: #0f172a;
+}
+
+.zeptoConnectSteps {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.zeptoConnectField {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #334155;
+}
+
+.zeptoConnectField input {
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 0.5rem 0.65rem;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 0.82rem;
+  background: #fff;
+  color: #0f172a;
+}
+
+.zeptoConnectActions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}

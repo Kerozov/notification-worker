@@ -102,9 +102,11 @@ Optional env:
 - `ZEPTOMAIL_OAUTH_CLIENT_ID`, `ZEPTOMAIL_OAUTH_CLIENT_SECRET`, `ZEPTOMAIL_OAUTH_REFRESH_TOKEN` — without them DKIM
   shows "?", because only ZeptoMail knows each domain's selector and key. `ZEPTOMAIL_DATA_CENTER` is `EU` when unset.
 
-These are the same names and the same Zoho app ("FunnelBrand Domains") that FunnelBrand uses: copy the three values
-from the funnel-brand project's environment variables in Vercel to this one, then redeploy. The worker only reads
-domains (list + details on `https://zeptomail.zoho.<dc>/v1.1/domains`); it never adds, changes or verifies one.
+Easiest: **Домейни → „Свържи ZeptoMail“**. Make a Self Client at https://api-console.zoho.eu, generate a code with
+scope `Zeptomail.Domains.READ`, and paste Client ID, Client Secret and the code into the form. The worker trades the
+code for a refresh token, checks it can list the domains, and keeps it in `admin_zeptomail_oauth` (migration 024,
+service role only). Env vars with the same names as FunnelBrand's, if set, win over the saved connection. The worker
+only reads domains (`https://zeptomail.zoho.<dc>/v1.1/domains`); it never adds, changes or verifies one.
 
 ## API
 

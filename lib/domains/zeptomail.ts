@@ -10,6 +10,8 @@
  * ZEPTOMAIL_DATA_CENTER (EU, US, IN…; EU when unset, like FunnelBrand).
  */
 
+import { getSupabaseAdmin } from "@/lib/db/supabase";
+
 export type ZeptoDomain = {
   name: string;
   verified: boolean;
@@ -32,40 +34,75 @@ const DC_SUFFIX: Record<string, string> = {
   CN: "com.cn",
 };
 
-function dataCenterSuffix(): string {
-  const raw = (process.env.ZEPTOMAIL_DATA_CENTER || process.env.ZEPTOMAIL_OAUTH_DC || "")
-    .trim()
-    .replace(/^\./, "");
-  if (raw) return DC_SUFFIX[raw.toUpperCase()] ?? raw.toLowerCase();
-  return "eu";
+function suffixFor(raw: string): string {
+  const value = raw.trim().replace(/^\./, "");
+  if (!value) return "eu";
+  return DC_SUFFIX[value.toUpperCase()] ?? value.toLowerCase();
 }
 
-function config() {
-  const clientId = process.env.ZEPTOMAIL_OAUTH_CLIENT_ID?.trim();
-  const clientSecret = process.env.ZEPTOMAIL_OAUTH_CLIENT_SECRET?.trim();
-  const refreshToken = process.env.ZEPTOMAIL_OAUTH_REFRESH_TOKEN?.trim();
-  if (!clientId || !clientSecret || !refreshToken) return null;
-  const dc = dataCenterSuffix();
+function endpoints(dc: string) {
   return {
-    clientId,
-    clientSecret,
-    refreshToken,
     accounts: `https://accounts.zoho.${dc}`,
     // The SDK's host; the other is a fallback seen in ZeptoMail's docs.
     apis: [`https://zeptomail.zoho.${dc}/v1.1`, `https://api.zeptomail.${dc}/v1.1`],
   };
 }
 
-export function zeptoDomainsConfigured(): boolean {
-  return config() !== null;
+type Config = {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+  accounts: string;
+  apis: string[];
+};
+
+const TABLE = "admin_zeptomail_oauth";
+let stored: { at: number; value: Config | null } | null = null;
+
+/** Env vars first; otherwise what the "Свържи ZeptoMail" form saved. */
+async function config(): Promise<Config | null> {
+  const clientId = process.env.ZEPTOMAIL_OAUTH_CLIENT_ID?.trim();
+  const clientSecret = process.env.ZEPTOMAIL_OAUTH_CLIENT_SECRET?.trim();
+  const refreshToken = process.env.ZEPTOMAIL_OAUTH_REFRESH_TOKEN?.trim();
+  if (clientId && clientSecret && refreshToken) {
+    const dc = suffixFor(process.env.ZEPTOMAIL_DATA_CENTER || process.env.ZEPTOMAIL_OAUTH_DC || "");
+    return { clientId, clientSecret, refreshToken, ...endpoints(dc) };
+  }
+  if (stored && Date.now() - stored.at < 60_000) return stored.value;
+  // Before migration 024 the table is missing: treated as not connected.
+  const { data, error } = await getSupabaseAdmin()
+    .from(TABLE)
+    .select("client_id, client_secret, refresh_token, data_center")
+    .eq("id", 1)
+    .maybeSingle();
+  const row = error
+    ? null
+    : (data as {
+        client_id: string;
+        client_secret: string;
+        refresh_token: string;
+        data_center: string;
+      } | null);
+  const value = row
+    ? {
+        clientId: row.client_id,
+        clientSecret: row.client_secret,
+        refreshToken: row.refresh_token,
+        ...endpoints(suffixFor(row.data_center)),
+      }
+    : null;
+  stored = { at: Date.now(), value };
+  return value;
 }
 
-let token: { value: string; expiresAt: number } | null = null;
+let token: { value: string; expiresAt: number; refreshToken: string } | null = null;
 let cache: { at: number; result: ZeptoDomainsResult } | null = null;
 const CACHE_MS = 5 * 60 * 1000;
 
-async function accessToken(cfg: NonNullable<ReturnType<typeof config>>): Promise<string> {
-  if (token && token.expiresAt > Date.now() + 60_000) return token.value;
+async function accessToken(cfg: Config): Promise<string> {
+  if (token && token.refreshToken === cfg.refreshToken && token.expiresAt > Date.now() + 60_000) {
+    return token.value;
+  }
   const body = new URLSearchParams({
     refresh_token: cfg.refreshToken,
     client_id: cfg.clientId,
@@ -89,6 +126,7 @@ async function accessToken(cfg: NonNullable<ReturnType<typeof config>>): Promise
   token = {
     value: json.access_token,
     expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
+    refreshToken: cfg.refreshToken,
   };
   return token.value;
 }
@@ -181,7 +219,7 @@ function parseList(payload: unknown): Array<{ name: string; key: string; status:
   return [...out.values()];
 }
 
-async function load(cfg: NonNullable<ReturnType<typeof config>>): Promise<ZeptoDomainsResult> {
+async function load(cfg: Config): Promise<ZeptoDomainsResult> {
   const auth = await accessToken(cfg);
 
   let api = cfg.apis[0];
@@ -213,7 +251,7 @@ async function load(cfg: NonNullable<ReturnType<typeof config>>): Promise<ZeptoD
 
 /** Every domain in the ZeptoMail account, cached for five minutes. */
 export async function getZeptoDomains(fresh = false): Promise<ZeptoDomainsResult> {
-  const cfg = config();
+  const cfg = await config();
   if (!cfg) return { state: "off" };
   if (!fresh && cache && Date.now() - cache.at < CACHE_MS) return cache.result;
   let result: ZeptoDomainsResult;
@@ -227,4 +265,76 @@ export async function getZeptoDomains(fresh = false): Promise<ZeptoDomainsResult
   }
   cache = { at: Date.now(), result };
   return result;
+}
+
+function explainOAuthError(error: string): string {
+  if (error === "invalid_code") return "Кодът е изтекъл или вече е ползван. Генерирай нов (важи 10 минути).";
+  if (error === "invalid_client" || error === "invalid_client_secret") {
+    return "Грешен Client ID или Client Secret, или клиентът е направен в zoho.com, а не в zoho.eu.";
+  }
+  return `Zoho: ${error}`;
+}
+
+/**
+ * "Свържи ZeptoMail": trade a Self Client code for a refresh token, check it
+ * can read the domains, and keep it. Values are never sent back to the page.
+ */
+export async function connectZeptoMail(input: {
+  clientId: string;
+  clientSecret: string;
+  code: string;
+  dataCenter?: string;
+}): Promise<{ ok: true; domains: number } | { ok: false; message: string }> {
+  const dc = suffixFor(input.dataCenter ?? "");
+  const { accounts, apis } = endpoints(dc);
+  const res = await fetch(`${accounts}/oauth/v2/token`, {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: input.clientId,
+      client_secret: input.clientSecret,
+      code: input.code,
+    }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => null);
+  if (!res) return { ok: false, message: "Zoho не отговори. Опитай пак." };
+  const json = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    refresh_token?: string;
+    error?: string;
+  };
+  if (json.error || !res.ok) {
+    return { ok: false, message: explainOAuthError(json.error ?? `HTTP ${res.status}`) };
+  }
+  if (!json.refresh_token || !json.access_token) {
+    return { ok: false, message: "Zoho не върна refresh token. Генерирай нов код и опитай пак." };
+  }
+
+  let list: Awaited<ReturnType<typeof getJson>> | null = null;
+  for (const api of apis) {
+    list = await getJson(`${api}/domains`, json.access_token).catch(() => null);
+    if (list?.ok) break;
+  }
+  if (!list?.ok) {
+    return {
+      ok: false,
+      message: `Токенът е взет, но ZeptoMail не даде домейните (HTTP ${list?.status ?? "?"}). Scope трябва да е Zeptomail.Domains.READ.`,
+    };
+  }
+
+  const { error } = await getSupabaseAdmin().from(TABLE).upsert({
+    id: 1,
+    client_id: input.clientId,
+    client_secret: input.clientSecret,
+    refresh_token: json.refresh_token,
+    data_center: dc,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) return { ok: false, message: `Не можах да запиша връзката: ${error.message}` };
+
+  stored = null;
+  token = null;
+  cache = null;
+  return { ok: true, domains: parseList(list.json).length };
 }
