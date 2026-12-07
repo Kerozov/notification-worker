@@ -81,7 +81,12 @@ async function fetchRaw(domain: string, zepto: ZeptoDomain | undefined): Promise
   };
 }
 
-function evaluate(raw: Raw, zepto: ZeptoDomain | undefined, bounceHint: string | null): RecordCheck[] {
+function evaluate(
+  raw: Raw,
+  zepto: ZeptoDomain | undefined,
+  bounceHint: string | null,
+  connected: boolean,
+): RecordCheck[] {
   const { domain } = raw;
 
   // DMARC — exactly one record; two make every receiver ignore both.
@@ -164,7 +169,9 @@ function evaluate(raw: Raw, zepto: ZeptoDomain | undefined, bounceHint: string |
       status: "unknown",
       note: zepto
         ? "ZeptoMail не върна DKIM за този домейн."
-        : "Ключът е само в ZeptoMail → Domains. С ZEPTOMAIL_OAUTH_* в env се показва тук.",
+        : connected
+          ? "Домейнът не е в ZeptoMail. „Добави в ZeptoMail“ дава ключа."
+          : "Ключът е само в ZeptoMail → Domains. Показва се тук, щом ZeptoMail е свързан.",
     };
   }
 
@@ -252,7 +259,8 @@ export async function checkSenderDomains(onlyClient?: string): Promise<DomainsRe
       clients: all.get(raw.domain) ?? [],
       nameserver: raw.nameserver,
       inZepto: zeptoMap.has(raw.domain),
-      records: evaluate(raw, zeptoMap.get(raw.domain), bounceHint),
+      zeptoVerified: zeptoMap.get(raw.domain)?.verified ?? false,
+      records: evaluate(raw, zeptoMap.get(raw.domain), bounceHint, zeptoResult.state === "ok"),
       checkedAt,
     })),
     bounceHint,
@@ -279,7 +287,8 @@ export async function recheckDomain(
     clients,
     nameserver: raw.nameserver,
     inZepto: Boolean(zepto),
-    records: evaluate(raw, zepto, bounceHint),
+    zeptoVerified: zepto?.verified ?? false,
+    records: evaluate(raw, zepto, bounceHint, zeptoResult.state === "ok"),
     checkedAt: new Date().toISOString(),
   };
 }

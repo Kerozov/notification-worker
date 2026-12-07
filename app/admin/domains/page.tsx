@@ -4,6 +4,8 @@ import { getAdminChrome } from "@/lib/admin/chrome";
 import { checkSenderDomains } from "@/lib/domains/health";
 import styles from "../admin.module.css";
 import { AdminShell } from "../shell";
+import { AddZeptoDomainForm } from "./add-zepto-domain";
+import { ConnectZeptoForm } from "./connect-zepto-form";
 import { DomainHealthTable } from "./domain-health";
 import { ZeptoNotice } from "./zepto-notice";
 
@@ -38,6 +40,15 @@ export default async function DomainsPage() {
 
       <ZeptoNotice zepto={report.zepto} connect />
 
+      {report.zepto === "ok" ? (
+        <section className={styles.section}>
+          <AddZeptoDomainForm />
+          <div className={styles.zeptoConnectWrap}>
+            <ConnectZeptoForm again />
+          </div>
+        </section>
+      ) : null}
+
       <section className={styles.section}>
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}>
@@ -50,7 +61,11 @@ export default async function DomainsPage() {
               : "Нищо не липсва"}
           </p>
         </div>
-        <DomainHealthTable items={report.items} bounceHint={report.bounceHint} />
+        <DomainHealthTable
+          items={report.items}
+          bounceHint={report.bounceHint}
+          zeptoReady={report.zepto === "ok"}
+        />
       </section>
     </AdminShell>
   );

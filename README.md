@@ -103,10 +103,14 @@ Optional env:
   shows "?", because only ZeptoMail knows each domain's selector and key. `ZEPTOMAIL_DATA_CENTER` is `EU` when unset.
 
 Easiest: **Домейни → „Свържи ZeptoMail“**. Make a Self Client at https://api-console.zoho.eu, generate a code with
-scope `Zeptomail.Domains.READ`, and paste Client ID, Client Secret and the code into the form. The worker trades the
-code for a refresh token, checks it can list the domains, and keeps it in `admin_zeptomail_oauth` (migration 024,
-service role only). Env vars with the same names as FunnelBrand's, if set, win over the saved connection. The worker
-only reads domains (`https://zeptomail.zoho.<dc>/v1.1/domains`); it never adds, changes or verifies one.
+scope `Zeptomail.Domains.ALL`, and paste Client ID, Client Secret, the code and the Mail Agent alias (ZeptoMail →
+Mail Agents → agent → SMTP/API) into the form. The worker trades the code for a refresh token, checks it can list the
+domains, and keeps it with the alias in `admin_zeptomail_oauth` (migrations 024 and 026, service role only). Env vars
+with the same names as FunnelBrand's (`ZEPTOMAIL_MAIL_AGENT_KEY` for the alias), if set, win over the saved connection.
+
+Once connected, the page can add a domain to ZeptoMail (`POST /v1.1/domains`, bounce prefix `bounce-zem`, linked to
+that agent), show the DKIM and bounce records to publish, and ask ZeptoMail to verify them
+(`PUT /v1.1/domains/<key>/verify`). It never removes a domain.
 
 ## API
 

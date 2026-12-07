@@ -29,6 +29,8 @@ export type DomainHealth = {
   /** First nameserver, so it is clear where the records go (Squarespace, Cloudflare…). */
   nameserver: string | null;
   inZepto: boolean;
+  /** ZeptoMail has checked DKIM and the bounce CNAME; only then it sends from the domain. */
+  zeptoVerified: boolean;
   records: RecordCheck[];
   checkedAt: string;
 };

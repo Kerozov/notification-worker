@@ -18,7 +18,12 @@ export async function ClientDomains({ slug }: { slug: string }) {
   return (
     <>
       <ZeptoNotice zepto={report.zepto} />
-      <DomainHealthTable items={report.items} bounceHint={report.bounceHint} showClients={false} />
+      <DomainHealthTable
+        items={report.items}
+        bounceHint={report.bounceHint}
+        showClients={false}
+        zeptoReady={report.zepto === "ok"}
+      />
     </>
   );
 }

@@ -11,7 +11,14 @@ import {
   type RecordCheck,
   type RecordStatus,
 } from "@/lib/domains/shared";
-import { recheckDomainAction } from "./actions";
+import { addZeptoDomainAction, recheckDomainAction, verifyZeptoDomainAction } from "./actions";
+
+type Busy = "check" | "add" | "verify" | null;
+
+function zeptoLabel(item: DomainHealth): string {
+  if (!item.inZepto) return "няма го в ZeptoMail";
+  return item.zeptoVerified ? "ZeptoMail: потвърден" : "ZeptoMail: чака DNS";
+}
 
 const STATUS: Record<RecordStatus, { label: string; className: string }> = {
   ok: { label: "OK", className: styles.badgeSent },
@@ -140,28 +147,50 @@ function DomainRow({
   initial,
   bounceHint,
   showClients,
+  zeptoReady,
 }: {
   initial: DomainHealth;
   bounceHint: string | null;
   showClients: boolean;
+  zeptoReady: boolean;
 }) {
   const [item, setItem] = useState(initial);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const [pending, startTransition] = useTransition();
   const byId = new Map(item.records.map((r) => [r.id, r]));
   const problems = item.records.filter((r) => r.status === "missing" || r.status === "wrong").length;
 
-  function recheck() {
+  function run(kind: Exclude<Busy, null>) {
     setError(null);
+    setNote(null);
+    setBusy(kind);
     startTransition(async () => {
-      const res = await recheckDomainAction({
-        domain: item.domain,
-        clients: item.clients,
-        bounceHint,
-      });
-      if (res.ok) setItem(res.item);
-      else setError(res.message);
+      const input = { domain: item.domain, clients: item.clients, bounceHint };
+      const res =
+        kind === "add"
+          ? await addZeptoDomainAction(input)
+          : kind === "verify"
+            ? await verifyZeptoDomainAction(input)
+            : await recheckDomainAction(input);
+      setBusy(null);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      setItem(res.item);
+      if (kind === "add") {
+        setOpen(true);
+        setNote(res.message ?? null);
+      } else if (kind === "verify") {
+        setNote(
+          res.item.zeptoVerified
+            ? "ZeptoMail потвърди домейна. Вече може да се праща от него."
+            : "ZeptoMail още не вижда записите. DNS се обновява от няколко минути до час — опитай пак.",
+        );
+      }
     });
   }
 
@@ -178,6 +207,7 @@ function DomainRow({
                   ? "само в ZeptoMail"
                   : null,
               dnsProviderName(item.nameserver),
+              zeptoReady ? zeptoLabel(item) : null,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -207,16 +237,38 @@ function DomainRow({
         <td className={styles.timeCell}>
           {pending ? "проверявам…" : timeLabel(item.checkedAt)}
           {error ? <div className={styles.configMissing}>{error}</div> : null}
+          {note ? <div className={styles.configOk}>{note}</div> : null}
         </td>
         <td className={styles.actionsCell}>
           <div className={styles.domainActions}>
+            {zeptoReady && !item.inZepto ? (
+              <button
+                type="button"
+                className={styles.primaryButton}
+                onClick={() => run("add")}
+                disabled={pending}
+              >
+                {busy === "add" ? "Добавям…" : "Добави в ZeptoMail"}
+              </button>
+            ) : null}
+            {zeptoReady && item.inZepto && !item.zeptoVerified ? (
+              <button
+                type="button"
+                className={styles.viewButton}
+                onClick={() => run("verify")}
+                disabled={pending}
+                title="ZeptoMail проверява DKIM и bounce записа сега"
+              >
+                {busy === "verify" ? "Потвърждавам…" : "Потвърди"}
+              </button>
+            ) : null}
             <button
               type="button"
               className={styles.viewButton}
-              onClick={recheck}
+              onClick={() => run("check")}
               disabled={pending}
             >
-              {pending ? "Проверявам…" : "Провери"}
+              {busy === "check" ? "Проверявам…" : "Провери"}
             </button>
             <button
               type="button"
@@ -244,10 +296,13 @@ export function DomainHealthTable({
   items,
   bounceHint,
   showClients = true,
+  zeptoReady = false,
 }: {
   items: DomainHealth[];
   bounceHint: string | null;
   showClients?: boolean;
+  /** ZeptoMail is connected: rows can add the domain there and ask it to verify. */
+  zeptoReady?: boolean;
 }) {
   if (items.length === 0) {
     return (
@@ -276,6 +331,7 @@ export function DomainHealthTable({
               initial={item}
               bounceHint={bounceHint}
               showClients={showClients}
+              zeptoReady={zeptoReady}
             />
           ))}
         </tbody>
