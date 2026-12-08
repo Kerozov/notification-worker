@@ -20,12 +20,15 @@ export async function getJobForTenant(
   return data ? asEmailJob(data) : null;
 }
 
-export async function getJobById(jobId: string): Promise<EmailJob | null> {
+export async function getJobById(
+  jobId: string,
+  columns = "*",
+): Promise<EmailJob | null> {
   const supabase = getSupabaseAdmin();
 
   const { data, error } = await supabase
     .from("email_jobs")
-    .select("*")
+    .select(columns)
     .eq("id", jobId)
     .maybeSingle();
 
@@ -33,5 +36,5 @@ export async function getJobById(jobId: string): Promise<EmailJob | null> {
     throw new Error(error.message);
   }
 
-  return data ? asEmailJob(data) : null;
+  return data ? asEmailJob(data as unknown as Record<string, unknown>) : null;
 }

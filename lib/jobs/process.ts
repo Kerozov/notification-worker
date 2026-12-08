@@ -600,7 +600,7 @@ export async function processClaimedJob(
           await dispatchCreatedEmailJobs(parent, created);
         }
       }
-      await refreshCampaignParent(job.parent_id);
+      await refreshCampaignParent(job.parent_id, false);
     } catch (error) {
       console.error("refreshCampaignParent:", error);
     }

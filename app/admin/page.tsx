@@ -186,7 +186,7 @@ export default async function AdminPage({
     ? Promise.all([
         supabase
           .from("email_jobs")
-          .select(EMAIL_JOB_SELECT)
+          .select("status")
           .is("parent_id", null)
           .gte("created_at", since)
           .order("created_at", { ascending: false }),
@@ -206,7 +206,7 @@ export default async function AdminPage({
           .limit(5),
         supabase
           .from("sms_jobs")
-          .select(SMS_SELECT)
+          .select("status")
           .gte("created_at", since)
           .order("created_at", { ascending: false }),
         supabase

@@ -168,7 +168,15 @@ export function campaignInputFromJob(job: EmailJob): CampaignCreateInput {
 }
 
 const CHILD_LIST_SELECT =
-  "id, tenant_id, status, subject, from_email, recipients, sent_count, failed_count, error, send_at, created_at, sent_at, updated_at, idempotency_key, kind, parent_id, html, reply_to, attachments, merge";
+  "id, tenant_id, status, subject, from_email, recipients, sent_count, failed_count, error, send_at, created_at, sent_at, updated_at, idempotency_key, kind, parent_id";
+
+/** What refreshCampaignParent aggregates from children: no html/merge/attachments. */
+const CHILD_STATE_SELECT =
+  "id, tenant_id, status, recipients, sent_count, failed_count, error, send_at, created_at, sent_at, updated_at, idempotency_key, kind, parent_id";
+
+/** What refreshCampaignParent reads from the parent. */
+const PARENT_STATE_SELECT =
+  "id, tenant_id, status, recipients, sent_count, failed_count, sent_at, kind, parent_id";
 
 const CHILD_PAGE = 1000;
 
@@ -180,13 +188,16 @@ function childListOrder<T extends { order: (column: string, options: { ascending
     .order("id", { ascending: true });
 }
 
-export async function listChildJobs(parentId: string): Promise<EmailJob[]> {
+export async function listChildJobs(
+  parentId: string,
+  columns = "*",
+): Promise<EmailJob[]> {
   const supabase = getSupabaseAdmin();
   const jobs: EmailJob[] = [];
 
   for (let from = 0; ; from += CHILD_PAGE) {
     const { data, error } = await childListOrder(
-      supabase.from("email_jobs").select("*").eq("parent_id", parentId),
+      supabase.from("email_jobs").select(columns).eq("parent_id", parentId),
     ).range(from, from + CHILD_PAGE - 1);
 
     if (error) {
@@ -196,7 +207,7 @@ export async function listChildJobs(parentId: string): Promise<EmailJob[]> {
 
     const rows = data ?? [];
     for (const row of rows) {
-      jobs.push(asEmailJob(row));
+      jobs.push(asEmailJob(row as unknown as Record<string, unknown>));
     }
     if (rows.length < CHILD_PAGE) break;
   }
@@ -503,13 +514,25 @@ export async function createMissingChildren(
   return leftover;
 }
 
-export async function refreshCampaignParent(parentId: string): Promise<EmailJob | null> {
-  const parent = await getJobById(parentId);
+/**
+ * Re-aggregates the parent from its children. With `keepRow` false (callers
+ * that ignore the result) only state columns are read and null is returned.
+ */
+export async function refreshCampaignParent(
+  parentId: string,
+  keepRow = true,
+): Promise<EmailJob | null> {
+  const parent = keepRow
+    ? await getJobById(parentId)
+    : await getJobById(parentId, PARENT_STATE_SELECT);
   if (!parent || !isCampaignJob(parent)) {
-    return parent;
+    return keepRow ? parent : null;
   }
 
-  const children = await listChildJobs(parentId);
+  const children = await listChildJobs(
+    parentId,
+    keepRow ? "*" : CHILD_STATE_SELECT,
+  );
   const sent = children.reduce((sum, child) => sum + child.sent_count, 0);
   let failed = children.reduce((sum, child) => sum + child.failed_count, 0);
   try {
@@ -548,6 +571,7 @@ export async function refreshCampaignParent(parentId: string): Promise<EmailJob 
         : null;
 
   const supabase = getSupabaseAdmin();
+  const updatedAt = new Date().toISOString();
   const { data, error } = await supabase
     .from("email_jobs")
     .update({
@@ -555,17 +579,27 @@ export async function refreshCampaignParent(parentId: string): Promise<EmailJob 
       sent_count: sent,
       failed_count: failed,
       sent_at: sentAt,
-      updated_at: new Date().toISOString(),
+      updated_at: updatedAt,
     })
     .eq("id", parentId)
-    .select("*")
+    .select("id")
     .maybeSingle();
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return data ? asEmailJob(data) : parent;
+  if (!keepRow) return null;
+  return data
+    ? {
+        ...parent,
+        status,
+        sent_count: sent,
+        failed_count: failed,
+        sent_at: sentAt,
+        updated_at: updatedAt,
+      }
+    : parent;
 }
 
 export async function resolveSendContent(job: EmailJob): Promise<{
@@ -589,7 +623,7 @@ export async function resolveSendContent(job: EmailJob): Promise<{
     };
   }
 
-  const parent = await getJobById(job.parent_id);
+  const parent = await getJobById(job.parent_id, "id, subject, html, attachments");
   if (!parent) {
     return {
       html: job.html,
@@ -677,7 +711,7 @@ async function cancelPendingSendRow(job: EmailJob): Promise<EmailJob | null> {
   }
 
   if (canceled.parent_id) {
-    await refreshCampaignParent(canceled.parent_id);
+    await refreshCampaignParent(canceled.parent_id, false);
   }
 
   return canceled;
@@ -690,7 +724,7 @@ export async function cancelPendingChildren(parentId: string): Promise<EmailJob[
     const result = await cancelPendingSendRow(child);
     if (result) canceled.push(result);
   }
-  await refreshCampaignParent(parentId);
+  await refreshCampaignParent(parentId, false);
   return canceled;
 }
 
@@ -887,7 +921,7 @@ export async function removeRecipientsFromJob(
           updated_at: new Date().toISOString(),
         })
         .eq("id", parent.id);
-      await refreshCampaignParent(parent.id);
+      await refreshCampaignParent(parent.id, false);
     }
   }
 
@@ -1092,7 +1126,7 @@ export async function findOpenCampaigns(
   const now = options.now ?? Date.now();
   let query = supabase
     .from("email_jobs")
-    .select("*")
+    .select(PARENT_STATE_SELECT)
     .eq("kind", "campaign")
     .in("status", ["pending", "processing"])
     .lte("send_at", new Date(now).toISOString());
@@ -1127,8 +1161,12 @@ export async function healOpenCampaigns(
   const campaigns = await findOpenCampaigns(limit, options);
   let created = 0;
 
-  for (const parent of campaigns) {
-    const before = await listChildJobs(parent.id);
+  for (const open of campaigns) {
+    const before = await listChildJobs(open.id, CHILD_STATE_SELECT);
+    // Nothing missing: skip without loading the wide parent row (html/merge).
+    if (missingRecipientChunks(open.recipients, before).length === 0) continue;
+    const parent = await getJobById(open.id);
+    if (!parent) continue;
     const beforeIds = new Set(before.map((child) => child.id));
     const children = await createMissingChildren(
       parent,

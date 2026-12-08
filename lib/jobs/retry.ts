@@ -36,7 +36,7 @@ export async function reopenSendJob(jobId: string): Promise<boolean> {
 
   if (data?.parent_id) {
     try {
-      await refreshCampaignParent(String(data.parent_id));
+      await refreshCampaignParent(String(data.parent_id), false);
     } catch (refreshError) {
       console.error("reopenSendJob refreshCampaignParent:", refreshError);
     }
@@ -129,7 +129,7 @@ export async function retryTemporaryFailures(
   }
 
   if (isCampaignJob(job)) {
-    await refreshCampaignParent(job.id);
+    await refreshCampaignParent(job.id, false);
   }
 
   return { queued, jobs: reopened.length };
