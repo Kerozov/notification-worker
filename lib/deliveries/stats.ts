@@ -123,6 +123,78 @@ export function statsFromDeliveryRows(
   return out;
 }
 
+/** Row of public.delivery_stats_by_jobs (migration 027). */
+type DeliveryStatsRpcRow = {
+  job_id: string;
+  total: number;
+  sent: number;
+  invalid: number;
+  failed: number;
+  bounced: number;
+  pending: number;
+  canceled: number;
+  delivered: number;
+  opened: number;
+  clicked: number;
+  complained: number;
+  not_opened: number;
+};
+
+export function statsFromRpcRow(row: DeliveryStatsRpcRow): JobDeliveryStats {
+  return {
+    sent: Number(row.sent) || 0,
+    invalid: Number(row.invalid) || 0,
+    failed: Number(row.failed) || 0,
+    bounced: Number(row.bounced) || 0,
+    delivered: Number(row.delivered) || 0,
+    opened: Number(row.opened) || 0,
+    clicked: Number(row.clicked) || 0,
+    complained: Number(row.complained) || 0,
+    notOpened: Number(row.not_opened) || 0,
+    pending: Number(row.pending) || 0,
+    canceled: Number(row.canceled) || 0,
+    total: Number(row.total) || 0,
+  };
+}
+
+/**
+ * Counts in Postgres: one small request instead of downloading every delivery
+ * row. Returns null when the function is missing or fails, so the caller falls
+ * back to counting the rows itself.
+ */
+async function countDeliveriesInDatabase(
+  jobIds: string[],
+): Promise<Map<string, JobDeliveryStats> | null> {
+  const supabase = getSupabaseAdmin();
+  const ID_CHUNK = 200;
+  const chunks: string[][] = [];
+  for (let i = 0; i < jobIds.length; i += ID_CHUNK) {
+    chunks.push(jobIds.slice(i, i + ID_CHUNK));
+  }
+
+  try {
+    const results = await Promise.all(
+      chunks.map((slice) =>
+        supabase.rpc("delivery_stats_by_jobs", { p_job_ids: slice }),
+      ),
+    );
+    const stats = new Map<string, JobDeliveryStats>();
+    for (const { data, error } of results) {
+      if (error) {
+        console.error("delivery_stats_by_jobs:", error.message);
+        return null;
+      }
+      for (const row of (data ?? []) as DeliveryStatsRpcRow[]) {
+        stats.set(String(row.job_id), statsFromRpcRow(row));
+      }
+    }
+    return stats;
+  } catch (error) {
+    console.error("delivery_stats_by_jobs:", error);
+    return null;
+  }
+}
+
 export async function getDeliveryStatsByJobIds(
   jobIds: string[],
 ): Promise<Map<string, JobDeliveryStats>> {
@@ -134,6 +206,10 @@ export async function getDeliveryStatsByJobIds(
 
   const supabase = getSupabaseAdmin();
   const uniqueIds = [...new Set(jobIds.filter(Boolean))];
+
+  const counted = await countDeliveriesInDatabase(uniqueIds);
+  if (counted) return counted;
+
   const PAGE = 1000;
   const ID_CHUNK = 80;
   const rows: Array<Record<string, unknown>> = [];
