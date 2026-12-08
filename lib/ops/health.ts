@@ -196,6 +196,47 @@ function must<T>(result: { data: T | null; error: { message: string } | null }, 
   return (result.data ?? []) as T;
 }
 
+type BouncedGroup = {
+  job_id: string; tenant_id: string; status: string; error: string | null;
+  opened_at: string | null; clicked_at: string | null; complained_at: string | null;
+  /** How many deliveries share this job, status and error. */
+  n: number;
+};
+
+/**
+ * Bounced and failed deliveries of the last 24 h, grouped in Postgres by job,
+ * status and error (migration 028), because Jarvis asks every 5 minutes and
+ * most bounces after a campaign share one error text. Without the function
+ * (not migrated yet, or it fails) the old row-by-row read runs, one row = n 1.
+ */
+async function readBouncedGroups(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  since: string,
+): Promise<BouncedGroup[]> {
+  try {
+    const grouped = await supabase.rpc("ops_bounced_error_counts", { p_since: since });
+    if (!grouped.error && Array.isArray(grouped.data)) {
+      return (grouped.data as { job_id: string; tenant_id: string; status: string; error: string | null; n: number }[])
+        .map((row) => ({
+          ...row,
+          opened_at: null,
+          clicked_at: null,
+          complained_at: null,
+          n: Number(row.n) || 0,
+        }));
+    }
+  } catch {
+    // fall through to the row-by-row read
+  }
+  const rows = must(
+    await supabase.from("email_deliveries")
+      .select("job_id, tenant_id, status, error, opened_at, clicked_at, complained_at, email_jobs!inner(dismissed_at)").is("email_jobs.dismissed_at", null)
+      .in("status", ["bounced", "failed"]).gte("updated_at", since).limit(2000),
+    "deliveries",
+  ) as Omit<BouncedGroup, "n">[];
+  return rows.map((row) => ({ ...row, n: 1 }));
+}
+
 /** Reads the current state. Only selects: nothing is changed here. */
 export async function collectHealth(now = Date.now()): Promise<HealthSnapshot> {
   const supabase = getSupabaseAdmin();
@@ -221,9 +262,7 @@ export async function collectHealth(now = Date.now()): Promise<HealthSnapshot> {
         .lt("send_at", overdueBefore).lt("updated_at", overdueBefore).limit(50),
       supabase.from("sms_jobs").select(smsCols).is("dismissed_at", null).eq("status", "pending")
         .lt("send_at", overdueBefore).lt("updated_at", overdueBefore).limit(20),
-      supabase.from("email_deliveries")
-        .select("job_id, tenant_id, status, error, opened_at, clicked_at, complained_at, email_jobs!inner(dismissed_at)").is("email_jobs.dismissed_at", null)
-        .in("status", ["bounced", "failed"]).gte("updated_at", since).limit(2000),
+      readBouncedGroups(supabase, since),
       supabase.from("worker_meta").select("value").eq("key", "last_cron_run_at").maybeSingle(),
       supabase.from("worker_meta").select("value").eq("key", LAST_DRAIN_KEY).maybeSingle(),
     ]);
@@ -245,13 +284,10 @@ export async function collectHealth(now = Date.now()): Promise<HealthSnapshot> {
   }
 
   const retryCounts = new Map<string, { tenant: string; count: number }>();
-  for (const row of must(bounced, "deliveries") as {
-    job_id: string; tenant_id: string; status: string; error: string | null;
-    opened_at: string | null; clicked_at: string | null; complained_at: string | null;
-  }[]) {
+  for (const row of bounced) {
     if (!canRetryDelivery(row)) continue;
     const cur = retryCounts.get(row.job_id) ?? { tenant: tenants.get(row.tenant_id) ?? row.tenant_id, count: 0 };
-    cur.count += 1;
+    cur.count += row.n;
     retryCounts.set(row.job_id, cur);
   }
 

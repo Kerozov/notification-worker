@@ -59,7 +59,37 @@ test("health excludes acknowledged jobs and their retryable deliveries", async (
   const jobs = queries.filter(q => /\/(email_jobs|sms_jobs)$/.test(q.pathname));
   expect(jobs.length).toBe(6);
   for (const query of jobs) expect(query.searchParams.get("dismissed_at")).toBe("is.null");
+  // Deliveries are grouped in Postgres; migration 028 leaves dismissed jobs out there.
+  expect(queries.some(q => q.pathname.endsWith("/rpc/ops_bounced_error_counts"))).toBe(true);
+  expect(queries.some(q => q.pathname.endsWith("email_deliveries"))).toBe(false);
+});
+test("health falls back to reading delivery rows when the grouping function is missing", async () => {
+  const queries: URL[] = [];
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const query = new URL(String(url)); queries.push(query);
+    if (query.pathname.endsWith("/rpc/ops_bounced_error_counts")) {
+      return Response.json({ code: "PGRST202", message: "function not found" }, { status: 404 });
+    }
+    return Response.json(query.pathname.endsWith("worker_meta") ? null : []);
+  }) as typeof fetch;
+  await collectHealth();
   const deliveries = queries.find(q => q.pathname.endsWith("email_deliveries"));
   expect(deliveries?.searchParams.get("email_jobs.dismissed_at")).toBe("is.null");
   expect(deliveries?.searchParams.get("select")).toContain("email_jobs!inner");
+});
+test("health counts retryable deliveries from grouped rows", async () => {
+  const tenant = "22222222-2222-4222-8222-222222222222";
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const query = new URL(String(url));
+    if (query.pathname.endsWith("/rpc/ops_bounced_error_counts")) {
+      return Response.json([
+        { job_id: id, tenant_id: tenant, status: "bounced", error: "Host not reachable", n: 7 },
+        { job_id: id, tenant_id: tenant, status: "bounced", error: "550 5.1.1 user unknown", n: 3 },
+      ]);
+    }
+    if (query.pathname.endsWith("tenants")) return Response.json([{ id: tenant, slug: "acme" }]);
+    return Response.json(query.pathname.endsWith("worker_meta") ? null : []);
+  }) as typeof fetch;
+  const health = await collectHealth();
+  expect(health.retryable).toEqual([{ jobId: id, tenant: "acme", count: 7 }]);
 });
