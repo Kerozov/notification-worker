@@ -1,7 +1,8 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest } from "next/server";
 
 export function verifyInternalBearer(request: NextRequest): boolean {
-  const cronSecret = process.env.CRON_SECRET;
+  const cronSecret = process.env.CRON_SECRET?.trim();
 
   if (!cronSecret) {
     return false;
@@ -12,7 +13,10 @@ export function verifyInternalBearer(request: NextRequest): boolean {
     ? authHeader.slice("Bearer ".length).trim()
     : null;
 
-  return Boolean(token && token === cronSecret);
+  if (!token) return false;
+
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(token), digest(cronSecret));
 }
 
 export function internalUnauthorizedResponse() {

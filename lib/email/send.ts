@@ -15,8 +15,13 @@ export type SendBatchInput = {
   clientReference: string;
   attachments?: EmailAttachment[];
   merge?: Record<string, Record<string, string>>;
-  /** Called after each ZeptoMail request (up to 50 people) so a crash cannot resend those people. */
-  onChunk?: (deliveries: DeliverySendResult[]) => Promise<void>;
+  /**
+   * Called after each ZeptoMail request (up to 50 people) so a crash cannot resend those people.
+   * Returning `false` stops the send (the job was canceled or taken over).
+   */
+  onChunk?: (deliveries: DeliverySendResult[]) => Promise<void | boolean>;
+  /** Epoch ms. Once passed, no new request starts; the rest stays unsent (not failed). */
+  deadlineAt?: number;
 };
 
 export type SendBatchResult = {
@@ -24,7 +29,49 @@ export type SendBatchResult = {
   failed: number;
   errors: string[];
   deliveries: DeliverySendResult[];
+  /** Recipients no request was made for (deadline passed or `onChunk` stopped the send). */
+  unsent: string[];
+  deadlineHit: boolean;
+  /** `onChunk` returned `false`. */
+  stopped: boolean;
 };
+
+/** One ZeptoMail request must not hang the step. */
+export const ZEPTOMAIL_TIMEOUT_MS = 30_000;
+
+/** The request never left this machine, so the mail was certainly not sent. */
+const NOT_SENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/**
+ * The error text for a fetch that threw. Before the request was sent: safe to
+ * retry. Anything else (reset, socket error, timeout) may have happened after
+ * ZeptoMail accepted the mail, so the text says "delivery unknown" and the
+ * address is never requeued automatically.
+ */
+export function describeFetchError(error: unknown): string {
+  const err = error as
+    | { name?: string; message?: string; code?: unknown; cause?: { code?: unknown } }
+    | null
+    | undefined;
+  const raw = err?.cause?.code ?? err?.code;
+  const code = typeof raw === "string" && raw ? raw : err?.name || "unknown";
+  const message =
+    error instanceof Error && error.message
+      ? error.message
+      : "ZeptoMail request failed";
+
+  if (NOT_SENT_CODES.has(code)) {
+    return `ZeptoMail unreachable (not sent) (${code}): ${message}`;
+  }
+  return `ZeptoMail connection lost, delivery unknown (${code}): ${message}`;
+}
 
 type ParsedAddress = {
   address: string;
@@ -151,9 +198,21 @@ export async function sendEmailBatch(
   const deliveries: DeliverySendResult[] = [];
   let sent = 0;
   let failed = 0;
+  const unsent: string[] = [];
+  let deadlineHit = false;
+  let stopped = false;
 
-  for (const plan of plans) {
+  for (let index = 0; index < plans.length; index += 1) {
+    const plan = plans[index];
     const chunk = plan.recipients;
+
+    if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) {
+      deadlineHit = true;
+    }
+    if (deadlineHit || stopped) {
+      unsent.push(...chunk);
+      continue;
+    }
 
     const body = {
       from: { address: from.address, name: from.name },
@@ -194,17 +253,19 @@ export async function sendEmailBatch(
           Authorization: `Zoho-enczapikey ${apiKey}`,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(ZEPTOMAIL_TIMEOUT_MS),
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "ZeptoMail request failed";
+      const message = describeFetchError(error);
       failed += chunk.length;
       errors.push(message);
       for (const recipient of chunk) {
         chunkDeliveries.push({ recipient, error: message });
       }
       deliveries.push(...chunkDeliveries);
-      if (input.onChunk) await input.onChunk(chunkDeliveries);
+      if (input.onChunk && (await input.onChunk(chunkDeliveries)) === false) {
+        stopped = true;
+      }
       continue;
     }
 
@@ -224,7 +285,9 @@ export async function sendEmailBatch(
         chunkDeliveries.push({ recipient, error: message });
       }
       deliveries.push(...chunkDeliveries);
-      if (input.onChunk) await input.onChunk(chunkDeliveries);
+      if (input.onChunk && (await input.onChunk(chunkDeliveries)) === false) {
+        stopped = true;
+      }
       continue;
     }
 
@@ -235,10 +298,12 @@ export async function sendEmailBatch(
       chunkDeliveries.push({ recipient, providerMessageId: requestId });
     }
     deliveries.push(...chunkDeliveries);
-    if (input.onChunk) await input.onChunk(chunkDeliveries);
+    if (input.onChunk && (await input.onChunk(chunkDeliveries)) === false) {
+      stopped = true;
+    }
   }
 
-  return { sent, failed, errors, deliveries };
+  return { sent, failed, errors, deliveries, unsent, deadlineHit, stopped };
 }
 
 function extractRequestId(payload: unknown): string | undefined {

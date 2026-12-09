@@ -52,6 +52,79 @@ import {
 } from "@/lib/validation/email-job";
 import { cacheTenant, getCachedTenantById } from "@/lib/tenants/cache";
 
+/** A step stops starting ZeptoMail requests this long after it began (route limit: 300 s). */
+export const STEP_DEADLINE_MS = 200_000;
+/**
+ * The job is touched at most this often during a step. The longest gap
+ * between touches is this plus one ZeptoMail timeout (15 + 30 s), far under
+ * STALE_PROCESSING_MS.
+ */
+export const HEARTBEAT_MS = 15_000;
+const RECORD_RETRY_DELAYS_MS = [250, 1_000, 3_000];
+
+/** Runs `fn`; on failure retries after each delay, then throws the last error. */
+export async function retryWithBackoff<T>(
+  fn: () => Promise<T>,
+  delays: number[] = RECORD_RETRY_DELAYS_MS,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (attempt >= delays.length) throw error;
+      console.error(`retry ${attempt + 1}/${delays.length}:`, error);
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
+
+/** Updates the job only while it is still "processing". False: no row matched. */
+export async function updateJobIfProcessing(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  jobId: string,
+  patch: Record<string, unknown>,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("email_jobs")
+    .update(patch)
+    .eq("id", jobId)
+    .eq("status", "processing")
+    .select("id");
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return (data?.length ?? 0) > 0;
+}
+
+/**
+ * Keeps a running step from looking stale: touches the job at most every
+ * `intervalMs`. Resolves false only when the job is no longer "processing"
+ * (canceled or released), so the step must stop. A failed touch is not fatal.
+ */
+export function createHeartbeat(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  jobId: string,
+  intervalMs = HEARTBEAT_MS,
+  now: () => number = Date.now,
+): () => Promise<boolean> {
+  let lastTouch = now();
+
+  return async () => {
+    if (now() - lastTouch < intervalMs) return true;
+    lastTouch = now();
+    try {
+      return await updateJobIfProcessing(supabase, jobId, {
+        updated_at: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error("heartbeat touch failed:", error);
+      return true;
+    }
+  };
+}
+
 export type ProcessJobResult = {
   jobId: string;
   status: EmailJob["status"] | "partial";
@@ -547,7 +620,12 @@ export function nextStepFor(
 
 export async function processClaimedJob(
   job: EmailJob,
+  options: { deadlineAt?: number } = {},
 ): Promise<ProcessJobResult> {
+  const deadlineAt = Math.min(
+    Date.now() + STEP_DEADLINE_MS,
+    options.deadlineAt ?? Infinity,
+  );
   if (isCampaignJob(job)) {
     return {
       jobId: job.id,
@@ -646,6 +724,8 @@ export async function processClaimedJob(
   const schedule = await import("@/lib/trigger/schedule");
   const pacing = schedule.isPacingEnabled();
 
+  const heartbeat = createHeartbeat(supabase, job.id);
+
   try {
     const queue = await getSendQueue(job.id, job.tenant_id, job.recipients);
     let recipients = queue.due;
@@ -703,15 +783,43 @@ export async function processClaimedJob(
             clientReference: job.id,
             attachments: sendContent.attachments,
             merge: job.merge,
+            deadlineAt,
             onChunk: async (chunkDeliveries) => {
-              await recordDeliveryResults(job.id, job.tenant_id, chunkDeliveries);
-              await supabase
-                .from("email_jobs")
-                .update({ updated_at: new Date().toISOString() })
-                .eq("id", job.id);
+              // The only thing between "ZeptoMail accepted" and "pending again".
+              await retryWithBackoff(() =>
+                recordDeliveryResults(job.id, job.tenant_id, chunkDeliveries),
+              );
+              return heartbeat();
             },
           })
-        : { sent: 0, failed: 0, errors: [] as string[], deliveries: [] };
+        : {
+            sent: 0,
+            failed: 0,
+            errors: [] as string[],
+            deliveries: [],
+            unsent: [] as string[],
+            deadlineHit: false,
+            stopped: false,
+          };
+
+    // Canceled or released mid-step: deliveries are recorded, nothing else is
+    // ours to write, and no next step is scheduled.
+    if (result.stopped) {
+      console.error(`job ${job.id} is no longer processing, step stopped`);
+      const latest = await getJobById(job.id);
+      return {
+        jobId: job.id,
+        status: latest?.status ?? "canceled",
+        sent: result.sent,
+        failed: result.failed,
+      };
+    }
+
+    // Past the step deadline: the rest never got a request. Without rows they
+    // would be forgotten, so they get pending rows (existing rows stay as they are).
+    if (result.unsent.length > 0 && !canHoldBack) {
+      await insertPendingDeliveries(job.id, job.tenant_id, result.unsent);
+    }
 
     let deliveries = await getDeliveriesForJob(job.id, job.tenant_id);
 
@@ -755,7 +863,7 @@ export async function processClaimedJob(
     // Pending again (not "processing") so the scheduled next step can claim it.
     const dbStatus =
       remaining > 0
-        ? pacing
+        ? pacing || result.deadlineHit
           ? "pending"
           : "processing"
         : summary.sent === 0
@@ -781,17 +889,25 @@ export async function processClaimedJob(
         : null;
     const errorMessage = [invalidNote, sendErrors].filter(Boolean).join(" | ") || null;
 
-    await supabase
-      .from("email_jobs")
-      .update({
-        status: dbStatus,
-        sent_count: summary.sent,
-        failed_count: totalFailed,
-        error: errorMessage,
-        sent_at: remaining > 0 ? null : new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
+    const finalUpdated = await updateJobIfProcessing(supabase, job.id, {
+      status: dbStatus,
+      sent_count: summary.sent,
+      failed_count: totalFailed,
+      error: errorMessage,
+      sent_at: remaining > 0 ? null : new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    if (!finalUpdated) {
+      console.error(`job ${job.id} is no longer processing, final update skipped`);
+      const latest = await getJobById(job.id);
+      return {
+        jobId: job.id,
+        status: latest?.status ?? "canceled",
+        sent: summary.sent,
+        failed: totalFailed,
+      };
+    }
 
     if (remaining > 0 && pacing && next.at) {
       await schedule.scheduleEmailJobStep(job.id, next.at);
@@ -853,17 +969,25 @@ export async function processClaimedJob(
     const dbStatus =
       remaining > 0 ? "pending" : summary.sent === 0 ? "failed" : "sent";
 
-    await supabase
-      .from("email_jobs")
-      .update({
-        status: dbStatus,
-        sent_count: summary.sent,
-        failed_count: totalFailed,
-        error: message,
-        sent_at: remaining > 0 ? null : new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
+    const errorUpdated = await updateJobIfProcessing(supabase, job.id, {
+      status: dbStatus,
+      sent_count: summary.sent,
+      failed_count: totalFailed,
+      error: message,
+      sent_at: remaining > 0 ? null : new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    if (!errorUpdated) {
+      console.error(`job ${job.id} is no longer processing, error update skipped`);
+      return {
+        jobId: job.id,
+        status: "canceled",
+        sent: summary.sent,
+        failed: totalFailed,
+        errors: [message],
+      };
+    }
 
     // Without a run to come back, the leftovers would wait for a manual send.
     if (remaining > 0 && pacing) {
@@ -957,11 +1081,12 @@ async function releaseStaleProcessingJob(jobId: string): Promise<EmailJob | null
 
 export async function processJobById(
   jobId: string,
+  options: { deadlineAt?: number } = {},
 ): Promise<ProcessJobResult | null> {
   const claimed = await claimJob(jobId);
 
   if (claimed) {
-    return processClaimedJob(claimed);
+    return processClaimedJob(claimed, options);
   }
 
   const existing = await getJobById(jobId);
@@ -975,7 +1100,7 @@ export async function processJobById(
       const { reopenSendJob } = await import("@/lib/jobs/retry");
       if (await reopenSendJob(existing.id)) {
         const reclaimed = await claimJob(jobId);
-        if (reclaimed) return processClaimedJob(reclaimed);
+        if (reclaimed) return processClaimedJob(reclaimed, options);
       }
     }
   }
@@ -1039,11 +1164,13 @@ export async function processJobById(
     };
   }
 
-  return processClaimedJob(claimedAgain);
+  return processClaimedJob(claimedAgain, options);
 }
 
 /** The drain stops starting new jobs after this long, well inside the 300 s route limit. */
 const DRAIN_BUDGET_MS = 200_000;
+/** A step inside a drain stops sending this long after the drain began (300 s route limit, 30 s request timeout). */
+const DRAIN_STEP_LIMIT_MS = 240_000;
 
 /**
  * Runs send jobs whose own run never came back: pending work overdue by more
@@ -1071,7 +1198,9 @@ export async function processPendingJobs(
     }
 
     try {
-      const result = await processJobById(jobId);
+      const result = await processJobById(jobId, {
+        deadlineAt: startedAt + DRAIN_STEP_LIMIT_MS,
+      });
       if (result) {
         results.push(result);
       }
