@@ -1,5 +1,8 @@
 # Database setup — Notification Worker
 
+> **Нова база:** приложи ВСИЧКИ миграции по ред, от `001` нататък, с `supabase db push` (или `bun run db:setup`).
+> [`scripts/SETUP_DATABASE.sql`](./scripts/SETUP_DATABASE.sql) е стар bootstrap, който покрива само `001`–`010` (+`012`). След него задължително пусни миграциите от `011` нататък (`011`, `013`+), иначе липсват таблици, функции, индекси и RLS.
+
 ## Option A — Supabase SQL Editor (препоръчително)
 
 1. Отвори **worker** проекта в [Supabase Dashboard](https://supabase.com/dashboard)
@@ -39,7 +42,7 @@ SUPABASE_DB_PASSWORD=your-database-password
 
 Password: Supabase → **Project Settings** → **Database** → **Database password**
 
-2. Пусни миграциите по ред (001 → 010):
+2. Пусни миграциите по ред (001 → последната):
 
 ```bash
 bun run db:setup
