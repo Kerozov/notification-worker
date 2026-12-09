@@ -6,11 +6,30 @@ const emailSchema = z.string().email();
 const FROM_ADDRESS_REGEX =
   /^(?:[^<>]+<\s*[^\s@]+@[^\s@]+\.[^\s@]+\s*>|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
 
+/** CR/LF in a header-like field never rejects a send: a run becomes one space. */
+const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
+
+/** One address string (recipient or removal list entry). */
+const addressStringSchema = z.string().max(320);
+
+const MAX_MERGE_FIELDS = 100;
+const MAX_MERGE_VALUE_LENGTH = 10_000;
+
+const mergeFieldsSchema = z
+  .record(z.string(), z.string().max(MAX_MERGE_VALUE_LENGTH))
+  .refine((fields) => Object.keys(fields).length <= MAX_MERGE_FIELDS, {
+    message: `At most ${MAX_MERGE_FIELDS} merge fields per recipient`,
+  });
+
+const subjectSchema = z
+  .string()
+  .transform(oneLine)
+  .pipe(z.string().min(1).max(998));
+
 export const fromAddressSchema = z
   .string()
-  .trim()
-  .min(3)
-  .max(320)
+  .transform(oneLine)
+  .pipe(z.string().min(3).max(320))
   .refine((value) => FROM_ADDRESS_REGEX.test(value), {
     message: "Invalid from address. Use email or Name <email@domain.com>",
   });
@@ -107,14 +126,14 @@ export function parseJobMerge(
 }
 
 export const sendJobBodySchema = z.object({
-  subject: z.string().min(1).max(998),
+  subject: subjectSchema,
   html: z.string().min(1),
-  recipients: z.array(z.string()).min(1).max(MAX_RECIPIENTS_PER_JOB),
+  recipients: z.array(addressStringSchema).min(1).max(MAX_RECIPIENTS_PER_JOB),
   from: fromAddressSchema.optional(),
   replyTo: z.string().email().optional(),
   idempotencyKey: z.string().min(1).max(255).optional(),
   attachments: emailAttachmentsSchema,
-  merge: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+  merge: z.record(z.string(), mergeFieldsSchema).optional(),
 });
 
 export const scheduleJobBodySchema = sendJobBodySchema.extend({
@@ -139,7 +158,7 @@ export const cancelJobsBodySchema = z
   );
 
 export const removeRecipientsBodySchema = z.object({
-  emails: z.array(z.string()).min(1).max(MAX_RECIPIENTS_PER_JOB),
+  emails: z.array(addressStringSchema).min(1).max(MAX_RECIPIENTS_PER_JOB),
 });
 
 /**
@@ -150,7 +169,7 @@ export const removeRecipientsBodySchema = z.object({
 export const replaceRecipientBodySchema = z.object({
   from: z.string().trim().min(3).max(320),
   to: z.string().trim().min(3).max(320),
-  merge: z.record(z.string(), z.string()).optional(),
+  merge: mergeFieldsSchema.optional(),
 });
 
 /**
@@ -170,7 +189,7 @@ export const updateJobsContentBodySchema = z.object({
     .array(
       z.object({
         jobId: z.string().min(1).max(80),
-        subject: z.string().min(1).max(998),
+        subject: subjectSchema,
         html: z.string().min(1),
       }),
     )

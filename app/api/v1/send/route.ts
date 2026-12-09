@@ -108,8 +108,8 @@ export async function POST(request: NextRequest) {
       ...(dispatched.result.errors ? { errors: dispatched.result.errors } : {}),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to send";
+    console.error("send failed", error);
 
-    return Response.json({ error: message }, { status: 400 });
+    return Response.json({ error: "Failed to send" }, { status: 400 });
   }
 }

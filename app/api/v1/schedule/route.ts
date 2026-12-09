@@ -95,12 +95,13 @@ export async function POST(request: NextRequest) {
         const result = await dispatchCreatedEmailJobs(job, children, { sendAt });
         dispatch = result.mode;
       } catch (error) {
+        if (!(error instanceof DelayedDispatchError)) {
+          console.error("schedule dispatch failed", error);
+        }
         const message =
           error instanceof DelayedDispatchError
             ? error.message
-            : error instanceof Error
-              ? error.message
-              : "Failed to dispatch scheduled job";
+            : "Failed to dispatch scheduled job";
 
         return Response.json(
           {
@@ -135,9 +136,8 @@ export async function POST(request: NextRequest) {
       ...(job.error ? { errors: [job.error] } : {}),
     });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to schedule";
+    console.error("schedule failed", error);
 
-    return Response.json({ error: message }, { status: 400 });
+    return Response.json({ error: "Failed to schedule" }, { status: 400 });
   }
 }

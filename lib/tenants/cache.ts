@@ -9,7 +9,7 @@ import type { Tenant } from "@/lib/db/supabase";
  * short TTL, so at worst a tenant edit takes `TTL_MS` to propagate. Admin
  * mutations call `clearTenantCache()` to drop staleness immediately.
  */
-const TTL_MS = 60_000;
+const TTL_MS = 15_000;
 
 type CacheEntry = { tenant: Tenant; expiresAt: number };
 

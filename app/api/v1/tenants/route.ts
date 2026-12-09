@@ -39,9 +39,8 @@ export async function GET(request: NextRequest) {
       })),
     });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to list clients";
+    console.error("list clients failed", error);
 
-    return Response.json({ error: message }, { status: 500 });
+    return Response.json({ error: "Failed to list clients" }, { status: 500 });
   }
 }

@@ -40,8 +40,8 @@ export async function POST(request: NextRequest) {
     await saveTenantHook(tenant.id, url, token);
     return Response.json({ ok: true, url });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to save hook";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("hook save failed", error);
+    return Response.json({ error: "Failed to save hook" }, { status: 500 });
   }
 }
 
@@ -51,8 +51,8 @@ export async function GET(request: NextRequest) {
   try {
     return Response.json({ hook: await getTenantHook(tenant.id) });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to read hook";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("hook read failed", error);
+    return Response.json({ error: "Failed to read hook" }, { status: 500 });
   }
 }
 
@@ -63,7 +63,7 @@ export async function DELETE(request: NextRequest) {
     await deleteTenantHook(tenant.id);
     return Response.json({ ok: true });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to delete hook";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("hook delete failed", error);
+    return Response.json({ error: "Failed to delete hook" }, { status: 500 });
   }
 }
