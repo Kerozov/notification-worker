@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
-import { hasAdminSession, isAdminSecret } from "@/lib/auth/admin";
+import { hasAdminSession } from "@/lib/auth/admin";
 import { getAdminChrome } from "@/lib/admin/chrome";
 import {
   fetchFilteredEmailJobs,
@@ -91,19 +91,11 @@ function buildReturnQuery(
   return search.toString();
 }
 
-async function authorizeAdmin(searchParams: SearchParams): Promise<boolean> {
+async function authorizeAdmin(): Promise<boolean> {
   const adminSecret = process.env.ADMIN_SECRET;
 
   if (!adminSecret) {
     return false;
-  }
-
-  const params = await searchParams;
-
-  if (params.secret && isAdminSecret(params.secret, adminSecret)) {
-    redirect(
-      `/api/admin/login?secret=${encodeURIComponent(params.secret)}`,
-    );
   }
 
   return hasAdminSession();
@@ -122,7 +114,7 @@ export default async function AdminPage({
 }: {
   searchParams: SearchParams;
 }) {
-  const authorized = await authorizeAdmin(searchParams);
+  const authorized = await authorizeAdmin();
   const params = await searchParams;
   const channel = parseChannel(params.channel);
   const jobFilters = parseJobListFilters(params);

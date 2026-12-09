@@ -358,7 +358,7 @@ The drain writes `worker_meta.last_drain_run_at` on every run. `/api/ops/health`
 
 ## Admin panel
 
-Sign in with the form at `/admin` (it POSTs the secret). `/api/admin/login?secret=…` still works but leaves the secret in browser history and server logs, so prefer the form. The cookie holds an HMAC token, never the secret itself; after this release everyone signs in once more.
+Sign in with the form at `/admin` (it POSTs the secret); the browser keeps the login for 30 days. A `?secret=` link no longer signs in.
 Shows last processed send, 24h job counts, per-tenant activity, pending queue, recent jobs with
 open counts, failed jobs, and cancel for pending scheduled jobs.
 

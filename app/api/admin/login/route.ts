@@ -15,6 +15,7 @@ function loginRedirect(request: NextRequest, secret: string | null) {
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
       path: "/",
+      maxAge: 60 * 60 * 24 * 30,
     });
   }
 
@@ -22,7 +23,7 @@ function loginRedirect(request: NextRequest, secret: string | null) {
 }
 
 export async function GET(request: NextRequest) {
-  return loginRedirect(request, request.nextUrl.searchParams.get("secret"));
+  return NextResponse.redirect(new URL("/admin", request.url));
 }
 
 export async function POST(request: NextRequest) {
