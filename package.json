@@ -46,6 +46,19 @@
     "postcss": "^8.5.31",
     "sharp": "^0.35.5",
     "source-map-js": "^1.2.2",
-    "ws": "^8.21.0"
+    "ws": "^8.23.1",
+    "cross-spawn": "^7.1.2",
+    "effect": "^3.22.1",
+    "deepmerge-ts": "^8.0.0",
+    "@typescript-eslint/eslint-plugin": "8.75.0",
+    "@typescript-eslint/parser": "8.75.0",
+    "@typescript-eslint/project-service": "8.75.0",
+    "@typescript-eslint/scope-manager": "8.75.0",
+    "@typescript-eslint/tsconfig-utils": "8.75.0",
+    "@typescript-eslint/type-utils": "8.75.0",
+    "@typescript-eslint/types": "8.75.0",
+    "@typescript-eslint/typescript-estree": "8.75.0",
+    "@typescript-eslint/utils": "8.75.0",
+    "@typescript-eslint/visitor-keys": "8.75.0"
   }
 }
