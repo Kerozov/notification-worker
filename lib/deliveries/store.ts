@@ -595,6 +595,12 @@ export type SendQueue = {
    * anything held back must get a pending row first, or it is forgotten.
    */
   hasRows: boolean;
+  /**
+   * Only when `hasRows`: addresses of the job's own list that have no row at
+   * all (never attempted). They are not in `due`; the caller gives them
+   * pending rows and sends them.
+   */
+  uncovered: string[];
 };
 
 /** Pending addresses of a send job, split into "now" and "later". */
@@ -617,7 +623,7 @@ export async function getSendQueue(
     deliveries = await getDeliveriesForJob(jobId, tenantId);
   }
   if (deliveries.length === 0) {
-    return { due: uniqueEmails(fallback), nextDueAt: null, hasRows: false };
+    return { due: uniqueEmails(fallback), nextDueAt: null, hasRows: false, uncovered: [] };
   }
 
   const due: string[] = [];
@@ -635,7 +641,12 @@ export async function getSendQueue(
     due.push(delivery.recipient);
   }
 
-  return { due: uniqueEmails(due), nextDueAt, hasRows: true };
+  const covered = new Set(deliveries.map((d) => normalizeEmail(d.recipient)));
+  const uncovered = uniqueEmails(fallback).filter(
+    (email) => !covered.has(normalizeEmail(email)),
+  );
+
+  return { due: uniqueEmails(due), nextDueAt, hasRows: true, uncovered };
 }
 
 export async function insertPendingDeliveries(

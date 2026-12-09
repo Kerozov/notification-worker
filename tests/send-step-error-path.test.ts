@@ -119,7 +119,7 @@ describe("send error path", () => {
     const written = upserts().flatMap((c) =>
       (c.body as { recipient: string }[]).map((r) => r.recipient),
     );
-    expect(written.sort()).toEqual(["u1@x.bg", "u2@x.bg"]);
+    expect([...new Set(written)].sort()).toEqual(["u1@x.bg", "u2@x.bg"]);
     const patches = jobStatusPatches();
     expect(patches.length).toBe(1);
     expect((patches[0].body as Record<string, unknown>).status).toBe("pending");

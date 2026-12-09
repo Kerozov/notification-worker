@@ -808,6 +808,21 @@ export async function processClaimedJob(
     const queue = await getSendQueue(job.id, job.tenant_id, job.recipients);
     let recipients = queue.due;
 
+    // Addresses that never got a row (an earlier step stopped before them).
+    if (queue.hasRows && queue.uncovered.length > 0) {
+      console.log(`job ${job.id}: ${queue.uncovered.length} address(es) without a row`);
+      await retryWithBackoff(() =>
+        insertPendingDeliveries(job.id, job.tenant_id, queue.uncovered),
+      );
+      const seen = new Set(recipients.map((r) => r.trim().toLowerCase()));
+      recipients = [
+        ...recipients,
+        ...queue.uncovered.filter((r) => !seen.has(r.trim().toLowerCase())),
+      ];
+    }
+
+    const dueCount = recipients.length;
+
     // Held-back addresses live only as pending rows. A job without rows gets
     // them first; if that fails, it goes out unpaced rather than half-sent.
     let canHoldBack = queue.hasRows;
@@ -826,7 +841,7 @@ export async function processClaimedJob(
       recipients = pickWithinQuota(recipients, granted).send;
     }
 
-    if (recipients.length === 0 && queue.due.length === 0 && !queue.nextDueAt) {
+    if (recipients.length === 0 && dueCount === 0 && !queue.nextDueAt) {
       const deliveries = await getDeliveriesForJob(job.id, job.tenant_id);
       const summary = summarizeDeliveries(deliveries);
       const dbStatus = summary.sent === 0 ? "failed" : "sent";
