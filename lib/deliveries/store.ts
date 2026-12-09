@@ -67,22 +67,41 @@ function normalizeEmail(value: string): string {
 const DELIVERY_PAGE = 1000;
 const INSERT_CHUNK = 500;
 
+/** What the mark* functions read; the last three exist since migration 016. */
+const ROW_COLUMNS =
+  "id, status, sent_at, delivered_at, opened_at, clicked_at, complained_at, bounce_type, retry_count, next_attempt_at";
+
+/** True when the error says a selected column is not in the table. */
+const isMissingColumn = (error: { code?: string; message?: string }) =>
+  error.code === "42703" || /column/i.test(error.message ?? "");
+
 async function getDeliveryRow(jobId: string, recipient: string) {
   const supabase = getSupabaseAdmin();
 
-  // `*` so the read works with or without the retry columns of migration 016.
-  const result = await supabase
-    .from("email_deliveries")
-    .select("*")
-    .eq("job_id", jobId)
-    .eq("recipient", normalizeEmail(recipient))
-    .maybeSingle();
+  const read = (columns: string) =>
+    supabase
+      .from("email_deliveries")
+      .select(columns)
+      .eq("job_id", jobId)
+      .eq("recipient", normalizeEmail(recipient))
+      .maybeSingle();
+
+  let result = await read(ROW_COLUMNS);
+  // `*` so the read still works without the retry columns of migration 016.
+  if (result.error && isMissingColumn(result.error)) {
+    result = await read("*");
+  }
 
   return {
-    data: result.data ? asDelivery(result.data) : null,
+    data: result.data
+      ? asDelivery(result.data as unknown as Record<string, unknown>)
+      : null,
     error: result.error,
   };
 }
+
+/** "changed": the row was written; "unchanged": already so; "missing": no row to take it. */
+export type MarkResult = "changed" | "unchanged" | "missing";
 
 function hasRetryColumns(row: EmailDelivery): boolean {
   return "next_attempt_at" in row;
@@ -177,7 +196,7 @@ export async function markDeliveryOpened(
   jobId: string,
   recipient: string,
   openedAt: string,
-): Promise<boolean> {
+): Promise<MarkResult> {
   const { data: existing, error: readError } = await getDeliveryRow(
     jobId,
     recipient,
@@ -188,11 +207,11 @@ export async function markDeliveryOpened(
   }
 
   if (existing?.opened_at || existing?.complained_at) {
-    return true;
+    return "unchanged";
   }
 
   if (!existing || !canTakeDeliveryProof(existing)) {
-    return false;
+    return "missing";
   }
 
   const supabase = getSupabaseAdmin();
@@ -216,7 +235,7 @@ export async function markDeliveryOpened(
     throw new Error(error.message);
   }
 
-  return Boolean(data);
+  return data ? "changed" : "unchanged";
 }
 
 export async function markDeliveryClicked(
@@ -224,7 +243,7 @@ export async function markDeliveryClicked(
   recipient: string,
   clickedAt: string,
   clickedUrl?: string,
-): Promise<boolean> {
+): Promise<MarkResult> {
   const { data: existing, error: readError } = await getDeliveryRow(
     jobId,
     recipient,
@@ -235,11 +254,11 @@ export async function markDeliveryClicked(
   }
 
   if (existing?.clicked_at || existing?.complained_at) {
-    return true;
+    return "unchanged";
   }
 
   if (!existing || !canTakeDeliveryProof(existing)) {
-    return false;
+    return "missing";
   }
 
   const supabase = getSupabaseAdmin();
@@ -262,14 +281,14 @@ export async function markDeliveryClicked(
     throw new Error(error.message);
   }
 
-  return Boolean(data);
+  return data ? "changed" : "unchanged";
 }
 
 export async function markDeliveryComplained(
   jobId: string,
   recipient: string,
   complainedAt: string,
-): Promise<boolean> {
+): Promise<MarkResult> {
   const { data: existing, error: readError } = await getDeliveryRow(
     jobId,
     recipient,
@@ -280,11 +299,11 @@ export async function markDeliveryComplained(
   }
 
   if (existing?.complained_at) {
-    return true;
+    return "unchanged";
   }
 
   if (!existing) {
-    return false;
+    return "missing";
   }
 
   const supabase = getSupabaseAdmin();
@@ -306,7 +325,7 @@ export async function markDeliveryComplained(
     throw new Error(error.message);
   }
 
-  return Boolean(data);
+  return data ? "changed" : "unchanged";
 }
 
 export type BounceOutcome =
@@ -346,6 +365,15 @@ export async function markDeliveryBounced(
     existing.complained_at ||
     existing.status === "canceled" ||
     existing.status === "pending"
+  ) {
+    return { outcome: "ignored" };
+  }
+
+  // The same hard bounce again (a replay): nothing to write or to push.
+  if (
+    bounceType === "hard" &&
+    existing.status === "bounced" &&
+    existing.bounce_type !== "soft"
   ) {
     return { outcome: "ignored" };
   }
@@ -392,7 +420,8 @@ export async function markDeliveryBounced(
   }
 
   const label = bounceType === "soft" ? `Soft bounce: ${error}` : error;
-  const { error: updateError } = await supabase
+  // The guards keep an open, click or complaint that landed meanwhile.
+  const { data: written, error: updateError } = await supabase
     .from("email_deliveries")
     .update({
       status: "bounced",
@@ -400,43 +429,75 @@ export async function markDeliveryBounced(
       ...(hasRetryColumns(existing) ? { bounce_type: bounceType } : {}),
       updated_at: now.toISOString(),
     })
-    .eq("id", existing.id);
+    .eq("id", existing.id)
+    .is("opened_at", null)
+    .is("clicked_at", null)
+    .is("complained_at", null)
+    .select("id")
+    .maybeSingle();
 
   if (updateError) {
     throw new Error(updateError.message);
   }
 
-  return { outcome: "bounced" };
+  return written ? { outcome: "bounced" } : { outcome: "ignored" };
 }
 
 export async function markDeliveryDelivered(
   jobId: string,
   recipient: string,
   deliveredAt: string,
-): Promise<void> {
-  const { data: existing } = await getDeliveryRow(jobId, recipient);
+): Promise<MarkResult> {
+  const { data: existing, error: readError } = await getDeliveryRow(
+    jobId,
+    recipient,
+  );
 
-  if (
-    !existing ||
-    !canTakeDeliveryProof(existing) ||
-    existing.status === "opened" ||
-    existing.status === "clicked" ||
-    (existing.status === "bounced" && existing.bounce_type !== "soft")
-  ) {
-    return;
+  if (readError) {
+    throw new Error(readError.message);
+  }
+
+  if (!existing || !canTakeDeliveryProof(existing)) {
+    return "missing";
+  }
+
+  if (existing.status === "bounced" && existing.bounce_type !== "soft") {
+    return "unchanged";
+  }
+
+  // After an open or click only delivered_at is missing; keep the status.
+  const keepStatus = existing.status === "opened" || existing.status === "clicked";
+  if (existing.delivered_at && (keepStatus || existing.status === "delivered")) {
+    return "unchanged";
   }
 
   const supabase = getSupabaseAdmin();
-
-  await supabase
+  const { data, error } = await supabase
     .from("email_deliveries")
-    .update({
-      status: "delivered",
-      delivered_at: deliveredAt,
-      ...clearBounceFields(existing),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", existing.id);
+    .update(
+      keepStatus
+        ? {
+            delivered_at: existing.delivered_at ?? deliveredAt,
+            updated_at: new Date().toISOString(),
+          }
+        : {
+            status: "delivered",
+            delivered_at: existing.delivered_at ?? deliveredAt,
+            ...clearBounceFields(existing),
+            updated_at: new Date().toISOString(),
+          },
+    )
+    .eq("id", existing.id)
+    // An open or click that landed meanwhile must not be turned back.
+    .eq("status", existing.status)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return data ? "changed" : "unchanged";
 }
 
 /**
@@ -524,7 +585,18 @@ export async function getSendQueue(
   fallback: string[],
   now = Date.now(),
 ): Promise<SendQueue> {
-  const deliveries = await getDeliveriesForJob(jobId, tenantId);
+  let deliveries: EmailDelivery[];
+  try {
+    deliveries = await getDeliveriesForJob(
+      jobId,
+      tenantId,
+      "id, recipient, status, next_attempt_at",
+    );
+  } catch (error) {
+    // Without migration 016 there is no next_attempt_at: read everything.
+    if (!isMissingColumn({ message: (error as Error).message })) throw error;
+    deliveries = await getDeliveriesForJob(jobId, tenantId);
+  }
   if (deliveries.length === 0) {
     return { due: uniqueEmails(fallback), nextDueAt: null, hasRows: false };
   }
@@ -683,13 +755,16 @@ export async function movePendingDelivery(
 export async function getDeliveriesForJob(
   jobId: string,
   tenantId: string,
+  columns = "*",
 ): Promise<EmailDelivery[]> {
-  return getDeliveriesForJobs([jobId], tenantId);
+  return getDeliveriesForJobs([jobId], tenantId, columns);
 }
 
 export async function getDeliveriesForJobs(
   jobIds: string[],
   tenantId: string,
+  /** Narrow this to what the caller reads; it must include `recipient`. */
+  columns = "*",
 ): Promise<EmailDelivery[]> {
   const unique = [...new Set(jobIds.filter(Boolean))];
   if (unique.length === 0) {
@@ -705,7 +780,7 @@ export async function getDeliveriesForJobs(
     for (let from = 0; ; from += DELIVERY_PAGE) {
       const { data, error } = await supabase
         .from("email_deliveries")
-        .select("*")
+        .select(columns)
         .eq("tenant_id", tenantId)
         .in("job_id", slice)
         .order("id", { ascending: true })
@@ -715,7 +790,9 @@ export async function getDeliveriesForJobs(
         throw new Error(error.message);
       }
 
-      const rows = (data ?? []).map(asDelivery);
+      const rows = (data ?? []).map((row) =>
+        asDelivery(row as unknown as Record<string, unknown>),
+      );
       all.push(...rows);
       if (rows.length < DELIVERY_PAGE) {
         break;

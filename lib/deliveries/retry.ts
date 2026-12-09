@@ -47,7 +47,8 @@ const TEMPORARY_PATTERNS: RegExp[] = [
   /service (not available|unavailable)/i,
   /deferred/i,
   /over ?quota|quota exceeded|mailbox (is )?full/i,
-  /\b4\.\d{1,3}\.\d{1,3}\b/,
+  // Not inside an IP address such as [185.4.12.9]: no digit or dot before it.
+  /(?<![\d.])4\.\d{1,3}\.\d{1,3}(?!\d|\.\d)/,
   /\b(421|450|451|452)\b/,
   // ZeptoMail API request itself failed (network or their side).
   /fetch failed|socket hang up|econnreset|econnrefused|etimedout|enotfound/i,
@@ -64,6 +65,10 @@ export function isTemporaryDeliveryError(
   error: string | null | undefined,
 ): boolean {
   if (!error) return false;
+  // The request may have been accepted: sending again could mail twice.
+  if (/delivery unknown/i.test(error)) return false;
+  // The connection failed before the request went out: nothing was sent.
+  if (/^ZeptoMail unreachable \(not sent\)/i.test(stripRetryNote(error))) return true;
   if (PERMANENT_PATTERNS.some((pattern) => pattern.test(error))) return false;
   return TEMPORARY_PATTERNS.some((pattern) => pattern.test(error));
 }

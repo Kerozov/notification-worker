@@ -1,5 +1,6 @@
 import { notifyDeliveryEvents, type DeliveryEvent } from "@/lib/events/hook";
-import { NextRequest } from "next/server";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { after, NextRequest } from "next/server";
 import { isBotOpenUserAgent } from "@/lib/deliveries/open-filter";
 import {
   markDeliveryBounced,
@@ -153,11 +154,27 @@ function bounceMessage(detail?: ZeptoEventDetail): string {
   return parts.length > 0 ? parts.join(": ") : "Email bounced";
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest();
+
+let warnedAuthDisabled = false;
+
 export async function POST(request: NextRequest) {
   const expectedSecret = process.env.ZEPTOMAIL_WEBHOOK_SECRET;
-  const providedSecret = request.nextUrl.searchParams.get("key");
+  const providedSecret = request.nextUrl.searchParams.get("key") ?? "";
 
-  if (expectedSecret && providedSecret !== expectedSecret) {
+  if (!expectedSecret) {
+    if (!warnedAuthDisabled) {
+      warnedAuthDisabled = true;
+      console.warn(
+        "ZEPTOMAIL_WEBHOOK_SECRET is not set: webhook auth is disabled",
+      );
+    }
+  } else if (
+    !timingSafeEqual(sha256(providedSecret), sha256(expectedSecret))
+  ) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -194,11 +211,22 @@ export async function POST(request: NextRequest) {
   /** What changed here, to pass on to the client that sent the mail. */
   const events: DeliveryEvent[] = [];
 
-  try {
-    for (const message of messages) {
+  let failures = 0;
+  let firstFailure: string | null = null;
+  const fail = (error: unknown) => {
+    failures += 1;
+    firstFailure ??=
+      error instanceof Error ? error.message : "Webhook handler failed";
+    console.error("zeptomail webhook:", error);
+  };
+
+  for (const message of messages) {
+    try {
       const jobId = message.email_info?.client_reference;
 
-      if (!jobId) {
+      // Postgres throws on a non-uuid id, which would fail the whole batch
+      // on every redelivery.
+      if (!jobId || !UUID_RE.test(jobId)) {
         skippedNoJobId += 1;
         continue;
       }
@@ -222,10 +250,10 @@ export async function POST(request: NextRequest) {
           }
 
           const marked = await markDeliveryOpened(jobId, recipient, eventTime);
-          if (marked) {
+          if (marked === "changed") {
             events.push({ type: "opened", jobId, email: recipient, at: eventTime });
             updated += 1;
-          } else {
+          } else if (marked === "missing") {
             notFound += 1;
           }
         } else if (kind === "clicked") {
@@ -235,7 +263,7 @@ export async function POST(request: NextRequest) {
             eventTime,
             detail?.clicked_link,
           );
-          if (marked) {
+          if (marked === "changed") {
             events.push({
               type: "clicked",
               jobId,
@@ -244,7 +272,7 @@ export async function POST(request: NextRequest) {
               ...(detail?.clicked_link ? { url: detail.clicked_link } : {}),
             });
             updated += 1;
-          } else {
+          } else if (marked === "missing") {
             notFound += 1;
           }
         } else if (kind === "complained") {
@@ -253,10 +281,10 @@ export async function POST(request: NextRequest) {
             recipient,
             eventTime,
           );
-          if (marked) {
+          if (marked === "changed") {
             events.push({ type: "complained", jobId, email: recipient, at: eventTime });
             updated += 1;
-          } else {
+          } else if (marked === "missing") {
             notFound += 1;
           }
         } else if (kind === "bounced") {
@@ -289,22 +317,39 @@ export async function POST(request: NextRequest) {
             if (bounceType === "soft") softBounced += 1;
           }
         } else if (kind === "delivered") {
-          await markDeliveryDelivered(jobId, recipient, eventTime);
-          events.push({ type: "delivered", jobId, email: recipient, at: eventTime });
-          updated += 1;
+          const marked = await markDeliveryDelivered(jobId, recipient, eventTime);
+          if (marked === "changed") {
+            events.push({ type: "delivered", jobId, email: recipient, at: eventTime });
+            updated += 1;
+          } else if (marked === "missing") {
+            notFound += 1;
+          }
         }
       }
+    } catch (error) {
+      fail(error);
     }
+  }
 
-    for (const [jobId, at] of retries) {
+  // Rows already put back in the queue must get their retry even when a
+  // later message in the batch failed.
+  for (const [jobId, at] of retries) {
+    try {
       await scheduleRetry(jobId, at);
+    } catch (error) {
+      fail(error);
     }
+  }
 
-    await notifyDeliveryEvents(events);
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Webhook handler failed";
-    return Response.json({ error: message }, { status: 500 });
+  // After the response: a slow client endpoint must not hold the webhook up.
+  after(() =>
+    notifyDeliveryEvents(events).catch((error) => {
+      console.error("[events] notify failed:", error);
+    }),
+  );
+
+  if (failures > 0) {
+    return Response.json({ error: firstFailure }, { status: 500 });
   }
 
   return Response.json({

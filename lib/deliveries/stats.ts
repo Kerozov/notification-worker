@@ -157,10 +157,20 @@ export function statsFromRpcRow(row: DeliveryStatsRpcRow): JobDeliveryStats {
   };
 }
 
+/** The function is not installed (migration 027 not run), not "it failed". */
+function isMissingFunction(error: { code?: string; message?: string }): boolean {
+  return (
+    error.code === "PGRST202" ||
+    error.code === "42883" ||
+    (error.message ?? "").includes("Could not find the function")
+  );
+}
+
 /**
  * Counts in Postgres: one small request instead of downloading every delivery
- * row. Returns null when the function is missing or fails, so the caller falls
- * back to counting the rows itself.
+ * row. Returns null only when the function is missing, so the caller counts
+ * the rows itself; any other failure (a timeout) throws instead of paging
+ * every row.
  */
 async function countDeliveriesInDatabase(
   jobIds: string[],
@@ -172,27 +182,25 @@ async function countDeliveriesInDatabase(
     chunks.push(jobIds.slice(i, i + ID_CHUNK));
   }
 
-  try {
-    const results = await Promise.all(
-      chunks.map((slice) =>
-        supabase.rpc("delivery_stats_by_jobs", { p_job_ids: slice }),
-      ),
-    );
-    const stats = new Map<string, JobDeliveryStats>();
-    for (const { data, error } of results) {
-      if (error) {
+  const results = await Promise.all(
+    chunks.map((slice) =>
+      supabase.rpc("delivery_stats_by_jobs", { p_job_ids: slice }),
+    ),
+  );
+  const stats = new Map<string, JobDeliveryStats>();
+  for (const { data, error } of results) {
+    if (error) {
+      if (isMissingFunction(error)) {
         console.error("delivery_stats_by_jobs:", error.message);
         return null;
       }
-      for (const row of (data ?? []) as DeliveryStatsRpcRow[]) {
-        stats.set(String(row.job_id), statsFromRpcRow(row));
-      }
+      throw new Error(error.message);
     }
-    return stats;
-  } catch (error) {
-    console.error("delivery_stats_by_jobs:", error);
-    return null;
+    for (const row of (data ?? []) as DeliveryStatsRpcRow[]) {
+      stats.set(String(row.job_id), statsFromRpcRow(row));
+    }
   }
+  return stats;
 }
 
 export async function getDeliveryStatsByJobIds(
