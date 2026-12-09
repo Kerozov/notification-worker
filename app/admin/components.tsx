@@ -78,18 +78,21 @@ export function formatRelative(value: string | null | undefined): string {
   return `${days} d ago`;
 }
 
-export function formatRecipients(recipients: string[] | null | undefined): string {
-  if (!recipients?.length) {
+/** Count + the first addresses; the list views no longer load the whole recipients list. */
+export function formatRecipientSummary(count: number, preview: string[]): string {
+  if (!count) {
     return "0";
   }
 
-  const count = recipients.length.toLocaleString("bg-BG");
-
-  if (recipients.length === 1) {
-    return recipients[0];
+  if (count === 1) {
+    return preview[0] ?? "1";
   }
 
-  return `${count} · ${recipients.slice(0, 2).join(", ")}${recipients.length > 2 ? "…" : ""}`;
+  return `${count.toLocaleString("bg-BG")} · ${preview.slice(0, 2).join(", ")}${count > 2 ? "…" : ""}`;
+}
+
+export function formatRecipients(recipients: string[] | null | undefined): string {
+  return formatRecipientSummary(recipients?.length ?? 0, recipients ?? []);
 }
 
 export function shortId(value: string): string {

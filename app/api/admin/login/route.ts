@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminCookieName } from "@/lib/auth/admin";
+import {
+  adminSessionToken,
+  getAdminCookieName,
+  isAdminSecret,
+} from "@/lib/auth/admin";
 
 function loginRedirect(request: NextRequest, secret: string | null) {
   const response = NextResponse.redirect(new URL("/admin", request.url));
   const adminSecret = process.env.ADMIN_SECRET;
 
-  if (adminSecret && secret === adminSecret) {
-    response.cookies.set(getAdminCookieName(), adminSecret, {
+  if (adminSecret && isAdminSecret(secret, adminSecret)) {
+    response.cookies.set(getAdminCookieName(), adminSessionToken(adminSecret), {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",

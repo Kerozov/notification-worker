@@ -1,5 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/db/supabase";
-import { EMAIL_JOB_SELECT, SMS_JOB_SELECT } from "@/lib/admin/job-query";
+import { normalizeEmailListRow, SMS_JOB_SELECT, withRecipientCount } from "@/lib/admin/job-query";
 import { DEAD_STEP_MS } from "@/lib/jobs/campaign";
 
 const OVERDUE_GRACE_MS = 10 * 60_000;
@@ -54,12 +54,13 @@ export async function fetchOverdueEmailJobs<TRow extends { id: string }>(now: nu
     return { rows: [], count: issues.count, error: null };
   }
 
-  const jobs = await getSupabaseAdmin().from("email_jobs").select(EMAIL_JOB_SELECT)
-    .in("id", entries.map(({ id }) => id));
+  const ids = entries.map(({ id }) => id);
+  const jobs = await withRecipientCount((select) =>
+    getSupabaseAdmin().from("email_jobs").select(select).in("id", ids));
   if (jobs.error) {
     return { rows: [], count: issues.count, error: jobs.error.message };
   }
-  const byId = new Map(((jobs.data ?? []) as unknown as TRow[]).map((job) => [job.id, job]));
+  const byId = new Map(((jobs.data ?? []) as unknown[]).map((job) => normalizeEmailListRow<TRow>(job)).map((job) => [job.id, job]));
   const rows = entries.flatMap(({ id, reason, issue_count }) => {
     const job = byId.get(id);
     return job ? [{ ...job, reason, issue_count }] : [];

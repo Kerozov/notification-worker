@@ -1,9 +1,10 @@
 "use server";
 
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { hasAdminSession } from "@/lib/auth/admin";
 import { findPendingEmailJobIds, parseJobListFilters } from "@/lib/admin/job-query";
+import { parseAdminReturnTo } from "@/lib/admin/return-to";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
 import { cancelPendingJobById } from "@/lib/jobs/process";
 import { cancelPendingSmsJobById } from "@/lib/jobs/process-sms";
@@ -55,11 +56,8 @@ function adminRedirect(channel: string, params: Record<string, string>): void {
 
 function adminRedirectFromForm(formData: FormData, params: Record<string, string>): void {
   const returnTo = String(formData.get("returnTo") ?? "").trim();
-  if (
-    returnTo === "/admin" ||
-    (returnTo.startsWith("/admin/") && !returnTo.startsWith("//"))
-  ) {
-    const url = new URL(returnTo, "https://worker.local");
+  const url = parseAdminReturnTo(returnTo);
+  if (url) {
     const search = url.searchParams;
     for (const [key, value] of Object.entries(params)) {
       search.set(key, value);
@@ -386,6 +384,7 @@ export async function resendSameRecipients(formData: FormData): Promise<void> {
     revalidatePath("/admin");
     redirectResendResult(jobId, result);
   } catch (error) {
+    unstable_rethrow(error);
     const message = error instanceof Error ? error.message : "Resend failed";
     redirect(`/admin/resend/${jobId}?error=${encodeURIComponent(message)}`);
   }
@@ -424,6 +423,7 @@ export async function resendFromUpload(formData: FormData): Promise<void> {
       invalid: [...invalid, ...result.invalid],
     });
   } catch (error) {
+    unstable_rethrow(error);
     const message = error instanceof Error ? error.message : "Upload failed";
     redirect(`/admin/resend/${jobId}?error=${encodeURIComponent(message)}`);
   }
@@ -457,6 +457,7 @@ export async function resendFromPaste(formData: FormData): Promise<void> {
       invalid: [...invalid, ...result.invalid],
     });
   } catch (error) {
+    unstable_rethrow(error);
     const message = error instanceof Error ? error.message : "Resend failed";
     redirect(`/admin/resend/${jobId}?error=${encodeURIComponent(message)}`);
   }
@@ -498,6 +499,7 @@ export async function removeJobRecipient(formData: FormData): Promise<void> {
     revalidatePath(`/admin/jobs/${jobId}`);
     adminRedirectFromForm(formData, { removed: String(list.length) });
   } catch (error) {
+    unstable_rethrow(error);
     const message =
       error instanceof Error ? error.message : "Failed to remove recipient";
     adminRedirectFromForm(formData, { error: message });
@@ -576,7 +578,37 @@ export async function resendFailedFromJob(formData: FormData): Promise<void> {
     revalidatePath("/admin");
     redirectResendResult(jobId, result);
   } catch (error) {
+    unstable_rethrow(error);
     const message = error instanceof Error ? error.message : "Resend failed";
     redirect(`/admin/jobs/${jobId}?error=${encodeURIComponent(message)}`);
   }
+}
+
+/** Html and full recipient list of one job, loaded only when the admin opens the preview. */
+export async function loadEmailPreview(
+  jobId: string,
+  htmlJobId?: string,
+): Promise<{ html: string; recipients: string[] } | null> {
+  await requireAdmin();
+
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("email_jobs")
+    .select("html, recipients")
+    .eq("id", jobId)
+    .maybeSingle();
+  if (error || !data) return null;
+
+  let html = (data as { html: string }).html;
+  if (htmlJobId && htmlJobId !== jobId) {
+    const parent = await supabase
+      .from("email_jobs")
+      .select("html")
+      .eq("id", htmlJobId)
+      .maybeSingle();
+    if (parent.data) html = (parent.data as { html: string }).html;
+  }
+
+  const recipients = (data as { recipients: unknown }).recipients;
+  return { html, recipients: Array.isArray(recipients) ? (recipients as string[]) : [] };
 }

@@ -15,6 +15,7 @@ import styles from "../admin.module.css";
 import {
   formatDateTime,
   formatRecipients,
+  formatRecipientSummary,
   formatRelative,
   shortId,
   StatusBadge,
@@ -175,7 +176,7 @@ export default async function OverduePage({
                         ) : null}
                       </td>
                       <td className={styles.recipients}>
-                        {formatRecipients(job.recipients)}
+                        {formatRecipientSummary(job.recipient_count, job.recipient_preview)}
                       </td>
                       <td className={styles.metricCell}>
                         {job.sent_count} sent · {job.failed_count} failed
@@ -189,7 +190,7 @@ export default async function OverduePage({
                         <OverdueEmailActions
                           jobId={job.id}
                           reason={job.reason}
-                          recipientCount={job.recipients.length}
+                          recipientCount={job.recipient_count}
                           canCancel={Boolean(job.parent_id) || job.sent_count === 0}
                         />
                       </td>

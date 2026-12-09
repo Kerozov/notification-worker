@@ -10,6 +10,7 @@ import {
 import {
   formatDateTime,
   formatRecipients,
+  formatRecipientSummary,
   formatRelative,
   shortId,
   StatusBadge,
@@ -27,9 +28,9 @@ export type EmailJobRow = {
   tenant_id: string;
   status: string;
   subject: string;
-  html: string;
   from_email: string | null;
-  recipients: string[];
+  recipient_count: number;
+  recipient_preview: string[];
   sent_count: number;
   failed_count: number;
   error: string | null;
@@ -226,7 +227,10 @@ export function EmailJobsTable({
         <tbody>
           {jobs.map((job) => {
             const stats = deliveryStats.get(job.id);
-            const counts = getJobDisplayCounts(job, stats);
+            const counts = getJobDisplayCounts(
+              { ...job, recipients: { length: job.recipient_count } as string[] },
+              stats,
+            );
             const displayStatus = resolveDisplayStatus(job, stats);
             const hasError =
               job.error &&
@@ -269,7 +273,7 @@ export function EmailJobsTable({
                     </Link>
                   </td>
                   <td className={styles.recipients}>
-                    {formatRecipients(job.recipients)}
+                    {formatRecipientSummary(job.recipient_count, job.recipient_preview)}
                   </td>
                   <td className={styles.metricCell}>{deliveryLine(counts)}</td>
                   {!compact ? (
@@ -293,9 +297,8 @@ export function EmailJobsTable({
                         job={{
                           id: job.id,
                           subject: job.subject,
-                          html: job.html,
                           from_email: job.from_email,
-                          recipients: job.recipients,
+                          recipientCount: job.recipient_count,
                           send_at: job.send_at,
                           status: job.status,
                         }}
@@ -323,7 +326,7 @@ export function EmailJobsTable({
                       <details className={styles.chunkDetails}>
                         <summary className={styles.chunkSummary}>
                           {chunks.length.toLocaleString("bg-BG")} send jobs ·{" "}
-                          {job.recipients.length.toLocaleString("bg-BG")} recipients
+                          {job.recipient_count.toLocaleString("bg-BG")} recipients
                         </summary>
                         <div className={styles.chunkTableWrap}>
                           <table className={styles.chunkTable}>
@@ -351,7 +354,7 @@ export function EmailJobsTable({
                                     #{index + 1} · {shortId(child.id)}
                                   </td>
                                   <td>
-                                    {child.recipients.length.toLocaleString("bg-BG")}
+                                    {child.recipient_count.toLocaleString("bg-BG")}
                                   </td>
                                   <td className={styles.metricCell}>
                                     {child.sent_count} sent · {child.failed_count} fail
@@ -361,9 +364,8 @@ export function EmailJobsTable({
                                       job={{
                                         id: child.id,
                                         subject: `${job.subject} · job ${index + 1}`,
-                                        html: job.html,
                                         from_email: child.from_email,
-                                        recipients: child.recipients,
+                                        recipientCount: child.recipient_count,
                                         send_at: child.send_at,
                                         status: child.status,
                                       }}
@@ -371,6 +373,7 @@ export function EmailJobsTable({
                                       returnQuery={returnQuery}
                                       showSendNow={showActions}
                                       detailHref={`/admin/jobs/${child.id}`}
+                                      htmlJobId={job.id}
                                     />
                                   </td>
                                 </tr>

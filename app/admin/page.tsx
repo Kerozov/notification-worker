@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
-import { hasAdminSession } from "@/lib/auth/admin";
+import { hasAdminSession, isAdminSecret } from "@/lib/auth/admin";
 import { getAdminChrome } from "@/lib/admin/chrome";
 import {
-  EMAIL_JOB_SELECT,
   fetchFilteredEmailJobs,
   fetchFilteredSmsJobs,
+  normalizeEmailListRow,
   parseJobListFilters,
+  withRecipientCount,
 } from "@/lib/admin/job-query";
 import { resolveAdminEmailJobId } from "@/lib/admin/lookup";
 import { getDeliveryStatsByJobIds, mergeJobDeliveryStats } from "@/lib/deliveries/stats";
@@ -60,13 +61,6 @@ function parseChannel(value: string | undefined): ChannelView {
   return "all";
 }
 
-function countByStatus<T extends { status: string }>(
-  jobs: T[],
-  status: string,
-): number {
-  return jobs.filter((job) => job.status === status).length;
-}
-
 function buildReturnQuery(
   params: Record<string, string | undefined>,
 ): string {
@@ -101,7 +95,7 @@ async function authorizeAdmin(searchParams: SearchParams): Promise<boolean> {
 
   const params = await searchParams;
 
-  if (params.secret === adminSecret) {
+  if (params.secret && isAdminSecret(params.secret, adminSecret)) {
     redirect(
       `/api/admin/login?secret=${encodeURIComponent(params.secret)}`,
     );
@@ -182,33 +176,41 @@ export default async function AdminPage({
     }
   }
 
+  // Head counts: PostgREST cuts a row list at 1000, so counting rows in JS is wrong on busy days.
+  const count24h = (table: "email_jobs" | "sms_jobs", status: string, topLevelOnly: boolean) => {
+    let query = supabase
+      .from(table)
+      .select("id", { count: "exact", head: true })
+      .eq("status", status)
+      .gte("created_at", since);
+    if (topLevelOnly) query = query.is("parent_id", null);
+    return query;
+  };
+
   const overviewQueries = showOverview
     ? Promise.all([
-        supabase
-          .from("email_jobs")
-          .select("status")
-          .is("parent_id", null)
-          .gte("created_at", since)
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("email_jobs")
-          .select(EMAIL_JOB_SELECT)
-          .is("parent_id", null)
-          .eq("status", "pending")
-          .order("send_at", { ascending: true })
-          .limit(8),
-        supabase
-          .from("email_jobs")
-          .select(EMAIL_JOB_SELECT)
-          .is("parent_id", null)
-          .eq("status", "failed")
-          .order("updated_at", { ascending: false })
-          .limit(5),
-        supabase
-          .from("sms_jobs")
-          .select("status")
-          .gte("created_at", since)
-          .order("created_at", { ascending: false }),
+        count24h("email_jobs", "sent", true),
+        count24h("email_jobs", "failed", true),
+        withRecipientCount((select) =>
+          supabase
+            .from("email_jobs")
+            .select(select)
+            .is("parent_id", null)
+            .eq("status", "pending")
+            .order("send_at", { ascending: true })
+            .limit(8),
+        ),
+        withRecipientCount((select) =>
+          supabase
+            .from("email_jobs")
+            .select(select)
+            .is("parent_id", null)
+            .eq("status", "failed")
+            .order("updated_at", { ascending: false })
+            .limit(5),
+        ),
+        count24h("sms_jobs", "sent", false),
+        count24h("sms_jobs", "failed", false),
         supabase
           .from("sms_jobs")
           .select(SMS_SELECT)
@@ -234,35 +236,45 @@ export default async function AdminPage({
       : null,
   ]);
 
-  let email24h: EmailJobRow[] = [];
+  let emailSent24h = 0;
+  let emailFailed24h = 0;
+  let smsSent24h = 0;
+  let smsFailed24h = 0;
   let pendingEmail: EmailJobRow[] = [];
   let failedEmail: EmailJobRow[] = [];
-  let sms24h: SmsJobRow[] = [];
   let pendingSms: SmsJobRow[] = [];
   let failedSms: SmsJobRow[] = [];
   let sms24hError = false;
 
   if (overviewResults) {
     const [
-      email24hResult,
+      emailSentResult,
+      emailFailedResult,
       pendingEmailResult,
       failedEmailResult,
-      sms24hResult,
+      smsSentResult,
+      smsFailedResult,
       pendingSmsResult,
       failedSmsResult,
     ] = overviewResults;
 
-    email24h = (email24hResult.data ?? []) as EmailJobRow[];
-    pendingEmail = (pendingEmailResult.data ?? []) as EmailJobRow[];
-    failedEmail = (failedEmailResult.data ?? []) as EmailJobRow[];
-    sms24h = sms24hResult.error ? [] : ((sms24hResult.data ?? []) as SmsJobRow[]);
+    emailSent24h = emailSentResult.count ?? 0;
+    emailFailed24h = emailFailedResult.count ?? 0;
+    smsSent24h = smsSentResult.error ? 0 : (smsSentResult.count ?? 0);
+    smsFailed24h = smsFailedResult.error ? 0 : (smsFailedResult.count ?? 0);
+    pendingEmail = ((pendingEmailResult.data ?? []) as unknown[]).map((row) =>
+      normalizeEmailListRow<EmailJobRow>(row),
+    );
+    failedEmail = ((failedEmailResult.data ?? []) as unknown[]).map((row) =>
+      normalizeEmailListRow<EmailJobRow>(row),
+    );
     pendingSms = pendingSmsResult.error
       ? []
       : ((pendingSmsResult.data ?? []) as SmsJobRow[]);
     failedSms = failedSmsResult.error
       ? []
       : ((failedSmsResult.data ?? []) as SmsJobRow[]);
-    sms24hError = Boolean(sms24hResult.error);
+    sms24hError = Boolean(smsSentResult.error);
   }
 
   const emailJobs = emailList?.jobs ?? pendingEmail;
@@ -299,7 +311,12 @@ export default async function AdminPage({
     );
   }
 
-  const childRows = childrenByParent as unknown as Map<string, EmailJobRow[]>;
+  const childRows = new Map(
+    [...childrenByParent].map(([parentId, children]) => [
+      parentId,
+      children.map((child) => normalizeEmailListRow<EmailJobRow>(child)),
+    ]),
+  );
   const tenantOptions = tenants.map((tenant) => ({
     slug: tenant.slug,
     name: tenant.name,
@@ -347,11 +364,11 @@ export default async function AdminPage({
       {showOverview ? (
         <StatsStrip
           emailPending={chrome.emailPending}
-          emailSent24h={countByStatus(email24h, "sent")}
-          emailFailed24h={countByStatus(email24h, "failed")}
+          emailSent24h={emailSent24h}
+          emailFailed24h={emailFailed24h}
           smsPending={chrome.smsPending}
-          smsSent24h={countByStatus(sms24h, "sent")}
-          smsFailed24h={countByStatus(sms24h, "failed")}
+          smsSent24h={smsSent24h}
+          smsFailed24h={smsFailed24h}
           tenants={tenants.length}
         />
       ) : null}

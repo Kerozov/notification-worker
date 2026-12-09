@@ -404,9 +404,8 @@ export function CampaignReportView({
                             job={{
                               id: child.id,
                               subject: `${job.subject} · pocket ${index + 1}`,
-                              html: content.html,
                               from_email: child.from_email,
-                              recipients: child.recipients,
+                              recipientCount: child.recipients.length,
                               send_at: child.send_at,
                               status: child.status,
                             }}
@@ -414,6 +413,7 @@ export function CampaignReportView({
                             returnQuery=""
                             showSendNow
                             detailHref={`/admin/jobs/${child.id}`}
+                            htmlJobId={job.id}
                           />
                         </td>
                       </tr>

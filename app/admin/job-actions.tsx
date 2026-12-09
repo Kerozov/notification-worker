@@ -16,6 +16,7 @@ import {
   cancelScheduledEmailJob,
   cancelScheduledSmsJob,
   sendScheduledEmailJob,
+  loadEmailPreview,
   sendScheduledSmsJob,
 } from "./actions";
 import { formatDateTime, formatRelative, StatusBadge } from "./components";
@@ -26,8 +27,7 @@ export type EmailPreviewJob = {
   id: string;
   subject: string;
   from_email: string | null;
-  recipients: string[];
-  html: string;
+  recipientCount: number;
   send_at: string;
   status: string;
 };
@@ -332,7 +332,24 @@ export function CancelSearchButton({
   );
 }
 
-function EmailPreviewContent({ job }: { job: EmailPreviewJob }) {
+type EmailPreviewDetail = { html: string; recipients: string[] };
+
+function EmailPreviewContent({
+  job,
+  detail,
+}: {
+  job: EmailPreviewJob;
+  detail: EmailPreviewDetail | "loading" | "error";
+}) {
+  if (typeof detail === "string") {
+    return (
+      <p className={styles.previewEmpty}>
+        {detail === "loading" ? "Loading…" : "Could not load the preview."}
+      </p>
+    );
+  }
+
+  const recipients = detail.recipients;
   return (
     <div className={styles.previewMeta}>
       <dl className={styles.previewDl}>
@@ -354,17 +371,17 @@ function EmailPreviewContent({ job }: { job: EmailPreviewJob }) {
       <div className={styles.previewBlock}>
         <div className={styles.previewBlockHead}>
           <span className={styles.previewBlockLabel}>
-            Recipients · {job.recipients.length.toLocaleString("bg-BG")}
+            Recipients · {recipients.length.toLocaleString("bg-BG")}
           </span>
-          {job.recipients.length > 0 ? (
-            <CopyButton value={job.recipients.join("\n")} label="Copy emails" />
+          {recipients.length > 0 ? (
+            <CopyButton value={recipients.join("\n")} label="Copy emails" />
           ) : null}
         </div>
         <textarea
           className={styles.previewRecipientList}
           readOnly
-          rows={Math.min(8, Math.max(2, job.recipients.length))}
-          value={job.recipients.join("\n")}
+          rows={Math.min(8, Math.max(2, recipients.length))}
+          value={recipients.join("\n")}
         />
       </div>
       <div className={styles.previewFrameWrap}>
@@ -372,7 +389,7 @@ function EmailPreviewContent({ job }: { job: EmailPreviewJob }) {
           className={styles.previewFrame}
           title={`Email preview: ${job.subject}`}
           sandbox={EMAIL_PREVIEW_SANDBOX}
-          srcDoc={emailPreviewSrcDoc(job.html)}
+          srcDoc={emailPreviewSrcDoc(detail.html)}
         />
       </div>
     </div>
@@ -571,14 +588,34 @@ export function EmailJobActions({
   returnQuery,
   showSendNow = false,
   detailHref,
+  htmlJobId,
 }: {
   job: EmailPreviewJob;
   channel: ChannelView;
   returnQuery: string;
   showSendNow?: boolean;
   detailHref?: string;
+  /** Job whose html is shown (a campaign chunk shows its parent's). */
+  htmlJobId?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<EmailPreviewDetail | "loading" | "error">(
+    "loading",
+  );
+  const requested = useRef(false);
+
+  const openPreview = () => {
+    setOpen(true);
+    if (requested.current) return;
+    requested.current = true;
+    setDetail("loading");
+    loadEmailPreview(job.id, htmlJobId)
+      .then((result) => setDetail(result ?? "error"))
+      .catch(() => {
+        requested.current = false;
+        setDetail("error");
+      });
+  };
   const canManage = showSendNow && job.status === "pending";
 
   return (
@@ -592,7 +629,7 @@ export function EmailJobActions({
         <button
           type="button"
           className={styles.viewButton}
-          onClick={() => setOpen(true)}
+          onClick={openPreview}
         >
           View
         </button>
@@ -602,7 +639,7 @@ export function EmailJobActions({
             channel={channel}
             returnQuery={returnQuery}
             returnTo={detailHref}
-            recipientCount={job.recipients.length}
+            recipientCount={job.recipientCount}
             sendAction={sendScheduledEmailJob}
             cancelAction={cancelScheduledEmailJob}
           />
@@ -626,7 +663,7 @@ export function EmailJobActions({
                 channel={channel}
                 returnQuery={returnQuery}
                 returnTo={detailHref}
-                recipientCount={job.recipients.length}
+                recipientCount={job.recipientCount}
                 sendAction={sendScheduledEmailJob}
                 cancelAction={cancelScheduledEmailJob}
               />
@@ -641,7 +678,7 @@ export function EmailJobActions({
           </>
         }
       >
-        <EmailPreviewContent job={job} />
+        <EmailPreviewContent job={job} detail={detail} />
       </PreviewModal>
     </>
   );

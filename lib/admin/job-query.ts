@@ -1,8 +1,46 @@
 import { getSupabaseAdmin } from "@/lib/db/supabase";
 import { isAdminJobLookupTerm } from "@/lib/admin/lookup";
 
-export const EMAIL_JOB_SELECT =
-  "id, tenant_id, status, subject, html, from_email, recipients, sent_count, failed_count, error, send_at, created_at, sent_at, updated_at, idempotency_key, kind, parent_id";
+const EMAIL_JOB_LIST_COLUMNS =
+  "id, tenant_id, status, subject, from_email, sent_count, failed_count, error, send_at, created_at, sent_at, updated_at, idempotency_key, kind, parent_id";
+
+/**
+ * List views: no html, no full recipients. `recipient_count` is the computed
+ * field from migration 031; r0/r1 are the first two addresses (JSON path).
+ */
+export const EMAIL_JOB_LIST_SELECT = `${EMAIL_JOB_LIST_COLUMNS}, recipient_count, r0:recipients->0, r1:recipients->1`;
+
+/** Same list before migration 031 runs: the whole recipients column, still no html. */
+export const EMAIL_JOB_LIST_SELECT_LEGACY = `${EMAIL_JOB_LIST_COLUMNS}, recipients`;
+
+/** Runs a list query with the light select; retries once with the old columns if recipient_count is missing. */
+export async function withRecipientCount<T extends { error: { message: string } | null }>(
+  run: (select: string) => PromiseLike<T>,
+): Promise<T> {
+  const result = await run(EMAIL_JOB_LIST_SELECT);
+  if (result.error && /recipient_count/i.test(result.error.message)) {
+    return run(EMAIL_JOB_LIST_SELECT_LEGACY);
+  }
+  return result;
+}
+
+/**
+ * Turns either list shape (new: recipient_count + r0/r1, old: recipients) into
+ * `recipient_count` + `recipient_preview` (first two addresses) and drops the rest.
+ */
+export function normalizeEmailListRow<T>(raw: unknown): T {
+  const { r0, r1, recipients, recipient_count, ...rest } = raw as Record<string, unknown>;
+  const list = Array.isArray(recipients) ? (recipients as string[]) : null;
+  const preview = list
+    ? list.slice(0, 2)
+    : [r0, r1].filter((value): value is string => typeof value === "string");
+  return {
+    ...rest,
+    recipient_count:
+      typeof recipient_count === "number" ? recipient_count : (list?.length ?? 0),
+    recipient_preview: preview,
+  } as T;
+}
 
 export const SMS_JOB_SELECT =
   "id, tenant_id, status, body, sender, recipients, sent_count, failed_count, error, send_at, updated_at, created_at, sent_at";
@@ -234,6 +272,70 @@ export type JobListResult<TRow> = {
   error: string | null;
 };
 
+/** Counts per known status, in JOB_STATUSES order. */
+export function countStatuses(rows: { status: string }[]): StatusCount[] {
+  const counts = new Map<string, number>(JOB_STATUSES.map((status) => [status, 0]));
+  for (const row of rows) {
+    if (counts.has(row.status)) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+  }
+  return JOB_STATUSES.map((status) => ({ status, count: counts.get(status) ?? 0 }));
+}
+
+/** A search is bounded: at most this many matching rows are read to count statuses. */
+export const SEARCH_STATUS_SCAN_MAX = 10000;
+const STATUS_SCAN_PAGE = 1000;
+
+type EmailListScan = {
+  order: (
+    column: string,
+    options: { ascending: boolean },
+  ) => {
+    range: (
+      from: number,
+      to: number,
+    ) => PromiseLike<{
+      data: unknown[] | null;
+      count: number | null;
+      error: { message: string } | null;
+    }>;
+  };
+};
+
+type StatusScan = {
+  order: (column: string) => {
+    range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>;
+  };
+};
+
+/** One scan of the matching rows (status only) instead of one ILIKE count per status. */
+async function fetchStatusCountsOneScan(
+  table: "email_jobs" | "sms_jobs",
+  baseFilters: JobListFilters,
+  tenantId: string | null,
+): Promise<StatusCount[]> {
+  const supabase = getSupabaseAdmin();
+  const applyFilters =
+    table === "email_jobs" ? applyEmailFilters : applySmsFilters;
+  const rows: { status: string }[] = [];
+
+  for (let from = 0; from < SEARCH_STATUS_SCAN_MAX; from += STATUS_SCAN_PAGE) {
+    const query = applyFilters(
+      supabase.from(table).select("status") as unknown as FilterableQuery<StatusScan>,
+      baseFilters,
+      tenantId,
+    );
+    const { data, error } = await query
+      .order("id")
+      .range(from, from + STATUS_SCAN_PAGE - 1);
+    if (error) break;
+    const page = (data ?? []) as { status: string }[];
+    rows.push(...page);
+    if (page.length < STATUS_SCAN_PAGE) break;
+  }
+
+  return countStatuses(rows);
+}
+
 async function fetchStatusCounts(
   table: "email_jobs" | "sms_jobs",
   filters: JobListFilters,
@@ -241,6 +343,9 @@ async function fetchStatusCounts(
 ): Promise<StatusCount[]> {
   const supabase = getSupabaseAdmin();
   const baseFilters = { ...filters, status: "all" };
+  if (baseFilters.q.trim()) {
+    return fetchStatusCountsOneScan(table, baseFilters, tenantId);
+  }
   const applyFilters =
     table === "email_jobs" ? applyEmailFilters : applySmsFilters;
 
@@ -272,22 +377,26 @@ export async function fetchFilteredEmailJobs<TRow>(
   const supabase = getSupabaseAdmin();
   const offset = (filters.page - 1) * JOBS_PAGE_SIZE;
 
-  let query = supabase
-    .from("email_jobs")
-    .select(EMAIL_JOB_SELECT, { count: "exact" });
-
-  query = applyEmailFilters(query, filters, tenantId);
-  query = query
-    .order(filters.sort, { ascending: filters.sortDir === "asc" })
-    .range(offset, offset + JOBS_PAGE_SIZE - 1);
+  const list = withRecipientCount((select) => {
+    const query = applyEmailFilters(
+      supabase
+        .from("email_jobs")
+        .select(select, { count: "exact" }) as unknown as FilterableQuery<EmailListScan>,
+      filters,
+      tenantId,
+    );
+    return query
+      .order(filters.sort, { ascending: filters.sortDir === "asc" })
+      .range(offset, offset + JOBS_PAGE_SIZE - 1);
+  });
 
   const [{ data, count, error }, statusCounts] = await Promise.all([
-    query,
+    list,
     fetchStatusCounts("email_jobs", filters, tenantId),
   ]);
 
   return {
-    jobs: (data ?? []) as TRow[],
+    jobs: ((data ?? []) as unknown[]).map((row) => normalizeEmailListRow<TRow>(row)),
     total: count ?? 0,
     statusCounts,
     error: error?.message ?? null,
