@@ -357,15 +357,26 @@ export async function markDeliveryBounced(
   }
 
   // Opened, clicked or reported as spam: the mail arrived, a bounce is noise.
-  // Pending: already queued again by an earlier bounce for the same send.
   if (
     !existing ||
     existing.opened_at ||
     existing.clicked_at ||
     existing.complained_at ||
-    existing.status === "canceled" ||
-    existing.status === "pending"
+    existing.status === "canceled"
   ) {
+    return { outcome: "ignored" };
+  }
+
+  // Pending after an earlier bounce or retry: already queued again. Report it
+  // as requeued (no write) so a redelivered webhook books the retry again in
+  // case the first attempt failed to schedule it (scheduling is repeatable).
+  if (existing.status === "pending") {
+    if ((existing.retry_count ?? 0) > 0 && existing.next_attempt_at) {
+      return {
+        outcome: "requeued",
+        retryAt: new Date(existing.next_attempt_at),
+      };
+    }
     return { outcome: "ignored" };
   }
 

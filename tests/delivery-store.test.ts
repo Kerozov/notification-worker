@@ -143,6 +143,32 @@ describe("markDeliveryBounced", () => {
     expect(calls[1].steps.some(([n]) => n === "neq")).toBe(false);
   });
 
+  test("a row already requeued reports the retry again, without a write", async () => {
+    replies = [
+      {
+        data: row({
+          status: "pending",
+          retry_count: 1,
+          next_attempt_at: "2026-12-09T10:00:00Z",
+        }),
+      },
+    ];
+    const result = await store.markDeliveryBounced("j", "a@b.bg", "Host not reachable");
+    expect(result).toEqual({
+      outcome: "requeued",
+      retryAt: new Date("2026-12-09T10:00:00Z"),
+    });
+    expect(calls.length).toBe(1);
+  });
+
+  test("a pending row that was never retried is ignored", async () => {
+    replies = [{ data: row({ status: "pending" }) }];
+    expect(await store.markDeliveryBounced("j", "a@b.bg", "x")).toEqual({
+      outcome: "ignored",
+    });
+    expect(calls.length).toBe(1);
+  });
+
   test("zero rows written means no change", async () => {
     replies = [{ data: row() }, { data: null }];
     const result = await store.markDeliveryBounced("j", "a@b.bg", "550 5.1.1 gone");

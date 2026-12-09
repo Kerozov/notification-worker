@@ -21,12 +21,14 @@ import {
   requeueDeliveries,
   summarizeDeliveries,
   getDeliveriesForJob,
+  type DeliverySendResult,
   type EmailDelivery,
 } from "@/lib/deliveries/store";
 import {
   isTemporaryDeliveryError,
   MAX_DELIVERY_RETRIES,
 } from "@/lib/deliveries/retry";
+import { uniqueEmails } from "@/lib/recipients/unique";
 import { resolveDisplayStatus } from "@/lib/deliveries/stats";
 import { getJobById } from "@/lib/jobs/query";
 import { findDrainJobs } from "@/lib/jobs/drain";
@@ -761,6 +763,9 @@ export async function processClaimedJob(
 
   const heartbeat = createHeartbeat(supabase, job.id);
 
+  // Results of chunks ZeptoMail accepted but we could not write down.
+  let unrecorded: DeliverySendResult[] = [];
+
   // Same failed-total rule on every path. Invalid addresses have their own rows
   // (summary.invalid). job.failed_count is only a stand-in for jobs without
   // such rows; after an earlier paced step it also holds that step's failures,
@@ -867,9 +872,14 @@ export async function processClaimedJob(
             deadlineAt,
             onChunk: async (chunkDeliveries) => {
               // The only thing between "ZeptoMail accepted" and "pending again".
-              await retryWithBackoff(() =>
-                recordDeliveryResults(job.id, job.tenant_id, chunkDeliveries),
-              );
+              try {
+                await retryWithBackoff(() =>
+                  recordDeliveryResults(job.id, job.tenant_id, chunkDeliveries),
+                );
+              } catch (recordError) {
+                unrecorded.push(...chunkDeliveries);
+                throw recordError;
+              }
               return heartbeat();
             },
           })
@@ -1010,13 +1020,45 @@ export async function processClaimedJob(
     const message =
       error instanceof Error ? error.message : "Unknown send error";
 
+    // Chunks that were sent but not recorded: one more try before anything else.
+    let unrecordedStillLost = false;
+    if (unrecorded.length > 0) {
+      try {
+        await retryWithBackoff(() =>
+          recordDeliveryResults(job.id, job.tenant_id, unrecorded),
+        );
+        unrecorded = [];
+      } catch (recordError) {
+        console.error(`job ${job.id}: sent results still not recorded:`, recordError);
+        unrecordedStillLost = true;
+      }
+    }
+    const sentButUnrecorded = new Set(
+      unrecorded.map((result) => result.recipient.trim().toLowerCase()),
+    );
+    const uncoveredRecipients = (rows: EmailDelivery[]) => {
+      const covered = new Set(rows.map((row) => row.recipient.trim().toLowerCase()));
+      return uniqueEmails(job.recipients).filter(
+        (r) => !covered.has(r.trim().toLowerCase()),
+      );
+    };
+    // Rows still open, plus recipients that never got a row; sent ones are skipped.
+    async function openRecipients(): Promise<string[]> {
+      const rows = await getDeliveriesForJob(job.id, job.tenant_id);
+      return [
+        ...rows.filter((row) => row.status === "pending").map((row) => row.recipient),
+        ...uncoveredRecipients(rows),
+      ].filter((r) => !sentButUnrecorded.has(r.trim().toLowerCase()));
+    }
+
     // The same attachment fails the same way every time: fail what is still
     // pending instead of rescheduling (each retry downloads the file again).
     if (error instanceof PermanentAttachmentError) {
       try {
-        const pending = (await getDeliveriesForJob(job.id, job.tenant_id))
-          .filter((row) => row.status === "pending")
-          .map((row) => ({ recipient: row.recipient, error: message }));
+        const pending = (await openRecipients()).map((recipient) => ({
+          recipient,
+          error: message,
+        }));
         await recordDeliveryResults(job.id, job.tenant_id, pending);
       } catch (markError) {
         console.error("mark deliveries failed after attachment error:", markError);
@@ -1030,9 +1072,10 @@ export async function processClaimedJob(
     if (shouldGiveUpOnJob(startedAt)) {
       const finalMessage = `${GIVE_UP_PREFIX}${message}`;
       try {
-        const pending = (await getDeliveriesForJob(job.id, job.tenant_id))
-          .filter((row) => row.status === "pending")
-          .map((row) => ({ recipient: row.recipient, error: finalMessage }));
+        const pending = (await openRecipients()).map((recipient) => ({
+          recipient,
+          error: finalMessage,
+        }));
         await recordDeliveryResults(job.id, job.tenant_id, pending);
       } catch (markError) {
         console.error("mark deliveries failed after giving up:", markError);
@@ -1040,15 +1083,33 @@ export async function processClaimedJob(
       return failClaimed(finalMessage);
     }
 
-    let deliveries: Awaited<ReturnType<typeof getDeliveriesForJob>> = [];
+    // Retry branch: if writing down what was sent failed, write nothing; the
+    // job stays 'processing' and the stale release runs it again.
+    if (unrecordedStillLost) throw error;
+
+    let deliveries: Awaited<ReturnType<typeof getDeliveriesForJob>>;
     try {
       deliveries = await getDeliveriesForJob(job.id, job.tenant_id);
     } catch (readError) {
+      // A transient read error must not close the job as failed.
       console.error("getDeliveriesForJob after send error:", readError);
-      deliveries = [];
+      throw error;
+    }
+    const uncovered = uncoveredRecipients(deliveries);
+    if (uncovered.length > 0) {
+      try {
+        await retryWithBackoff(() =>
+          insertPendingDeliveries(job.id, job.tenant_id, uncovered),
+        );
+      } catch (insertError) {
+        console.error("insertPendingDeliveries after send error:", insertError);
+        throw error;
+      }
     }
     const summary = summarizeDeliveries(deliveries);
-    const remaining = deliveries.filter((row) => row.status === "pending").length;
+    const remaining =
+      deliveries.filter((row) => row.status === "pending").length +
+      uncovered.length;
     const sendFailed = summary.failed + summary.bounced;
     const totalFailed = summary.invalid + sendFailed;
     const dbStatus =
