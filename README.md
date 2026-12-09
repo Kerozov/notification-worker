@@ -40,6 +40,8 @@ ZeptoMail webhook ──▶ POST /api/webhooks/zeptomail ──▶ email_deliver
 cp .env.example .env.local
 ```
 
+`.env.example` lists every variable the worker reads, each with a one-line comment (required or optional, defaults). Values are empty — fill in your own.
+
 2. Run the Supabase setup (SQL editor) — see [`supabase/SETUP.md`](supabase/SETUP.md):
 
 ```
@@ -68,7 +70,7 @@ bun run dev
 3. Add a **Webhook** on the Agent:
    - URL: `https://YOUR_WORKER/api/webhooks/zeptomail?key=YOUR_WEBHOOK_SECRET`
    - Events: **Open**, **Hard bounce**, **Soft bounce**, **Delivered**
-   - Set `ZEPTOMAIL_WEBHOOK_SECRET` to the same `YOUR_WEBHOOK_SECRET` value.
+   - Set `ZEPTOMAIL_WEBHOOK_SECRET` to the same `YOUR_WEBHOOK_SECRET` value. Without it the webhook still accepts unsigned calls and logs one warning, so set it. `GET /api/ops/health` reports `config.zeptomailWebhookAuth` (`true` when the secret is set).
 
 The worker correlates webhook events to recipients via `client_reference` (the job id)
 plus the recipient address — no per-recipient provider id needed.
@@ -132,7 +134,8 @@ Content-Type: application/json
 - `from` — sender address from the calling app, e.g. `hello@yourdomain.com` or `Brand Name <hello@yourdomain.com>` (must be a ZeptoMail-verified domain)
 - If omitted, worker uses tenant `default_from` from the database (set via seed env)
 - `replyTo` — optional; falls back to tenant `default_reply_to`
-- `attachments` — optional, max 5. Each item is `{ filename, url, contentType }` with an **https** URL. The worker stores them on the job and fetches the files at send time (needed for scheduled mail). Max 8MB per file.
+- `attachments` — optional, max 5. Each item is `{ filename, url, contentType }` with an **https** URL. The worker stores them on the job and fetches the files at send time (needed for scheduled mail). Max 8MB per file. Attachment URLs must also resolve to public internet hosts; otherwise that attachment fails the job permanently.
+- Event hook URLs (`/api/v1/events/hook`) must resolve to public internet hosts. Private, loopback, link-local and cloud-metadata addresses are refused with `400` "Hook URL must point to a public internet host"; a host that does not resolve gets `400` "Hook URL host could not be resolved".
 
 One worker `ZEPTOMAIL_API_KEY` sends for all tenants; each email can use a different verified `from` domain.
 
@@ -258,7 +261,7 @@ Outcomes: `updated`, `not_pending` (claimed / sent / failed / canceled — it go
 
 ### SMS (Notifier)
 
-- `POST /api/v1/sms/send` / `POST /api/v1/sms/schedule` — `{ body, recipients, sendAt?, shortenLinks?, idempotencyKey? }`. Phones are normalised to E.164. A future `sendAt` goes to Notifier as its own `sendAt`: Notifier holds the SMS, so once accepted the job is `sent` and can no longer be canceled here.
+- `POST /api/v1/sms/send` / `POST /api/v1/sms/schedule` — `{ body, recipients, sendAt?, shortenLinks?, idempotencyKey? }`. Phones are normalised to E.164 (`00359…`, `+359 (0)…`, `+3590…` become `+359…`). A future `sendAt` goes to Notifier as its own `sendAt`: Notifier holds the SMS, so once accepted the job is `sent` and can no longer be canceled here.
 - `POST /api/v1/sms/links` — `{ url }` → `{ cleanedUrl, shortUrl }`. Makes the Notifier short link **before** sending, so the caller can count the SMS with the real link and then send with `shortenLinks: false` (the worker no longer re-shortens such a job).
 - `GET /api/v1/sms/config` — `{ notifierConfigured, sender, maxSegments }`. Never returns the key.
 - `GET` / `DELETE /api/v1/sms/jobs/{id}` — status, or cancel a pending scheduled SMS.
@@ -268,6 +271,8 @@ Outcomes: `updated`, `not_pending` (claimed / sent / failed / canceled — it go
 Length is counted as the operator counts it (`lib/sms/segments.ts`): GSM-7 160 / 153 per part, UCS-2 70 / 67; `€ [ ] { } ~ ^ | \` take two GSM-7 positions, and one non-GSM character (Cyrillic, `„“`, `–`) makes the whole text UCS-2. `SMS_MAX_SEGMENTS` (default `1`, max `6`) is how many parts one SMS may take — raise it only once Notifier accepts long SMS, and set the same value in the platform.
 
 Links are cleaned before they are counted or shortened (`lib/sms/links.ts`): tracking params (`utm_*`, `fbclid`, `gclid`…) are dropped and Cyrillic / `~ [ ] { } | \ ^` are percent-encoded, so a link never turns the text into UCS-2.
+
+A Notifier send (POST) is never retried, because a retry is a second SMS; every Notifier request times out after 20 s. Results are recorded every 50 recipients. A job stuck in `processing` for over 10 minutes is closed as failed and never re-sent.
 
 ### Webinars (Notifier)
 
@@ -338,7 +343,7 @@ The drain writes `worker_meta.last_drain_run_at` on every run. `/api/ops/health`
 
 ## Admin panel
 
-Sign in via `/api/admin/login?secret=YOUR_ADMIN_SECRET` (sets a cookie), then open `/admin`.
+Sign in with the form at `/admin` (it POSTs the secret). `/api/admin/login?secret=…` still works but leaves the secret in browser history and server logs, so prefer the form. The cookie holds an HMAC token, never the secret itself; after this release everyone signs in once more.
 Shows last processed send, 24h job counts, per-tenant activity, pending queue, recent jobs with
 open counts, failed jobs, and cancel for pending scheduled jobs.
 
@@ -365,6 +370,8 @@ push to `main`, CI applies it automatically.
 
 **CI results:** GitHub → **Actions** → workflow **„Supabase migrations“**.
 
+Migrations `029`–`031` add indexes for frequent queries, revoke table access for `anon`/`authenticated` on side tables, and add the `recipient_count(email_jobs)` function used by the admin lists; the admin falls back to the old query until `031` is applied.
+
 Details: [`supabase/SETUP.md`](supabase/SETUP.md).
 
 ## Pacing and retries
@@ -377,6 +384,8 @@ A burst of ~250 abv.bg addresses came back as `bad-domain: Host not reachable` �
 - **Soft bounces** are recorded as `Soft bounce: …`; ZeptoMail keeps trying, and a later open, click or delivered event marks the address as delivered again.
 
 Admin → campaign → **Retry temporary bounces (N)** puts the temporary failures of an older send back in the same job's queue, paced the same way.
+
+Sending limits: a send step stops starting new ZeptoMail requests about 200 s after it began, and the rest continue in the next step. One ZeptoMail request times out after 30 s. A network error before the request left this server (`ZeptoMail unreachable (not sent)`) is retried automatically, like a temporary bounce. A dropped connection after sending (`delivery unknown`) is never retried automatically, so nobody gets the mail twice. The job is touched at most every 15 s while sending.
 
 Without `TRIGGER_SECRET_KEY` nothing is paced: there is no way to come back later, so everything goes out at once as before.
 
@@ -411,6 +420,8 @@ Jarvis only reads on its own. Every POST runs after the owner approves it in Tel
 - Idempotency: same `tenant + idempotencyKey` returns the existing job
 - Optional `merge`: `{ "person@x.com": { "name": "Ivan", "unsubscribe_url": "https://…" } }` for ZeptoMail `{{name}}` tags in subject/html
 - `POST /api/v1/jobs/:id/recipients/remove` drops addresses from a pending job (unsubscribe)
+- Recipient address max 320 characters; merge fields max 100 per recipient and 10,000 characters per value; subject max 998 characters. Line breaks in subject and from are replaced by spaces.
+- A changed or revoked tenant key stops working within 15 s.
 
 ## Project structure
 
