@@ -378,11 +378,16 @@ export async function markDeliveryBounced(
     return { outcome: "ignored" };
   }
 
-  // A soft bounce never overrides a hard one that is already recorded.
+  // A soft bounce never overrides a hard one that is already recorded, and a
+  // repeated soft one (a webhook replay) is not written or counted again.
+  if (bounceType === "soft" && existing.status === "bounced") {
+    return { outcome: "ignored" };
+  }
+
+  // A temporary failure of one attempt is stale once a later attempt arrived.
   if (
     bounceType === "soft" &&
-    existing.status === "bounced" &&
-    existing.bounce_type !== "soft"
+    (existing.status === "delivered" || existing.delivered_at)
   ) {
     return { outcome: "ignored" };
   }
@@ -421,7 +426,7 @@ export async function markDeliveryBounced(
 
   const label = bounceType === "soft" ? `Soft bounce: ${error}` : error;
   // The guards keep an open, click or complaint that landed meanwhile.
-  const { data: written, error: updateError } = await supabase
+  let update = supabase
     .from("email_deliveries")
     .update({
       status: "bounced",
@@ -432,7 +437,10 @@ export async function markDeliveryBounced(
     .eq("id", existing.id)
     .is("opened_at", null)
     .is("clicked_at", null)
-    .is("complained_at", null)
+    .is("complained_at", null);
+  // A delivered event that landed meanwhile outranks a soft bounce.
+  if (bounceType === "soft") update = update.neq("status", "delivered");
+  const { data: written, error: updateError } = await update
     .select("id")
     .maybeSingle();
 

@@ -435,7 +435,7 @@ Jarvis only reads on its own. Every POST runs after the owner approves it in Tel
 - Idempotency: same `tenant + idempotencyKey` returns the existing job
 - Optional `merge`: `{ "person@x.com": { "name": "Ivan", "unsubscribe_url": "https://…" } }` for ZeptoMail `{{name}}` tags in subject/html
 - `POST /api/v1/jobs/:id/recipients/remove` drops addresses from a pending job (unsubscribe)
-- Recipient address max 320 characters; merge fields max 100 per recipient and 10,000 characters per value; subject max 998 characters. Line breaks in subject and from are replaced by spaces.
+- Recipient address max 320 characters; merge fields max 200 per recipient and 100,000 characters per value; subject max 998 characters. Line breaks in subject and from are replaced by spaces.
 - A changed or revoked tenant key stops working within 15 s.
 
 ## Project structure

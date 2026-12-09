@@ -114,6 +114,35 @@ describe("markDeliveryBounced", () => {
     expect(guards).toEqual(["opened_at", "clicked_at", "complained_at"]);
   });
 
+  test("a soft bounce on a delivered row is ignored", async () => {
+    replies = [{ data: row({ status: "delivered", delivered_at: "x" }) }];
+    const result = await store.markDeliveryBounced("j", "a@b.bg", "mailbox full", "soft");
+    expect(result).toEqual({ outcome: "ignored" });
+    expect(calls.length).toBe(1);
+    replies = [{ data: row({ status: "sent", delivered_at: "x" }) }];
+    expect(await store.markDeliveryBounced("j", "a@b.bg", "full", "soft")).toEqual({
+      outcome: "ignored",
+    });
+  });
+
+  test("a replayed soft bounce is ignored", async () => {
+    replies = [{ data: row({ status: "bounced", bounce_type: "soft" }) }];
+    const result = await store.markDeliveryBounced("j", "a@b.bg", "mailbox full", "soft");
+    expect(result).toEqual({ outcome: "ignored" });
+    expect(calls.length).toBe(1);
+  });
+
+  test("a soft bounce write is guarded against a delivered event, a hard one is not", async () => {
+    replies = [{ data: row() }, { data: { id: "d1" } }];
+    await store.markDeliveryBounced("j", "a@b.bg", "mailbox full", "soft");
+    expect(calls[0].steps.some(([n]) => n === "neq")).toBe(false);
+    expect(calls[1].steps).toContainEqual(["neq", ["status", "delivered"]]);
+    replies = [{ data: row() }, { data: { id: "d1" } }];
+    calls = [];
+    await store.markDeliveryBounced("j", "a@b.bg", "550 gone");
+    expect(calls[1].steps.some(([n]) => n === "neq")).toBe(false);
+  });
+
   test("zero rows written means no change", async () => {
     replies = [{ data: row() }, { data: null }];
     const result = await store.markDeliveryBounced("j", "a@b.bg", "550 5.1.1 gone");

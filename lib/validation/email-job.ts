@@ -12,8 +12,8 @@ const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 /** One address string (recipient or removal list entry). */
 const addressStringSchema = z.string().max(320);
 
-const MAX_MERGE_FIELDS = 100;
-const MAX_MERGE_VALUE_LENGTH = 10_000;
+const MAX_MERGE_FIELDS = 200;
+const MAX_MERGE_VALUE_LENGTH = 100_000;
 
 const mergeFieldsSchema = z
   .record(z.string(), z.string().max(MAX_MERGE_VALUE_LENGTH))

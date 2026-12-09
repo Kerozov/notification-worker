@@ -439,7 +439,9 @@ export async function processClaimedSmsJob(
 
     await finishJob(job.id, {
       status: accepted ? "sent" : "failed",
-      ...(accepted ? { sent_count: progress.sent } : {}),
+      ...(accepted
+        ? { sent_count: progress.sent, sent_at: new Date().toISOString() }
+        : {}),
       failed_count: failedCount,
       error: message,
     });

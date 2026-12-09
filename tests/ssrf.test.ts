@@ -69,6 +69,14 @@ describe("isBlockedAddress", () => {
     expect(isBlockedAddress("64:ff9b::8.8.8.8")).toBe(false);
   });
 
+  test("6to4 follows the embedded IPv4; Teredo is blocked", () => {
+    expect(isBlockedAddress("2002:a9fe:a9fe::1")).toBe(true);
+    expect(isBlockedAddress("2002:7f00:1::")).toBe(true);
+    expect(isBlockedAddress("2002:0808:0808::1")).toBe(false);
+    expect(isBlockedAddress("2001:0:4136:e378:8000:63bf:3fff:fdd2")).toBe(true);
+    expect(isBlockedAddress("2001:4860:4860::8888")).toBe(false);
+  });
+
   test("things that are not IPs are not blocked here", () => {
     for (const x of ["example.com", "", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1:2:3", "::g", "1::2::3"]) {
       expect(isBlockedAddress(x)).toBe(false);

@@ -35,11 +35,11 @@ describe("sendJobBodySchema hardening", () => {
   test("caps merge fields and value length", () => {
     const fields = (n: number) =>
       Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
-    const ok = sendJobBodySchema.safeParse({ ...base, merge: { "a@x.com": fields(100) } });
-    const many = sendJobBodySchema.safeParse({ ...base, merge: { "a@x.com": fields(101) } });
+    const ok = sendJobBodySchema.safeParse({ ...base, merge: { "a@x.com": fields(200) } });
+    const many = sendJobBodySchema.safeParse({ ...base, merge: { "a@x.com": fields(201) } });
     const long = sendJobBodySchema.safeParse({
       ...base,
-      merge: { "a@x.com": { name: "x".repeat(10_001) } },
+      merge: { "a@x.com": { name: "x".repeat(100_001) } },
     });
     expect(ok.success).toBe(true);
     expect(many.success).toBe(false);
