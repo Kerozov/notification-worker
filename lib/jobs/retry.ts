@@ -14,7 +14,10 @@ import { getJobById } from "@/lib/jobs/query";
  * make it claimable again. A job that is pending or processing right now
  * sees the queued rows on its own.
  */
-export async function reopenSendJob(jobId: string): Promise<boolean> {
+export async function reopenSendJob(
+  jobId: string,
+  options?: { throwOnError?: boolean },
+): Promise<boolean> {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("email_jobs")
@@ -30,6 +33,9 @@ export async function reopenSendJob(jobId: string): Promise<boolean> {
     .maybeSingle();
 
   if (error) {
+    if (options?.throwOnError) {
+      throw new Error(`reopenSendJob ${jobId}: ${error.message}`);
+    }
     console.error(`reopenSendJob ${jobId}:`, error.message);
     return false;
   }
@@ -45,9 +51,13 @@ export async function reopenSendJob(jobId: string): Promise<boolean> {
   return Boolean(data);
 }
 
-/** Webhook side: the address is queued again, come back when it is due. */
+/**
+ * Webhook side: the address is queued again, come back when it is due.
+ * A DB error on reopen throws, so the webhook answers 500 and ZeptoMail
+ * redelivers; booking is idempotent per job and minute.
+ */
 export async function scheduleRetry(jobId: string, at: Date): Promise<void> {
-  await reopenSendJob(jobId);
+  await reopenSendJob(jobId, { throwOnError: true });
   const { scheduleEmailJobStep } = await import("@/lib/trigger/schedule");
   await scheduleEmailJobStep(jobId, at);
 }
