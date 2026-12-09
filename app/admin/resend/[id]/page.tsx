@@ -6,9 +6,11 @@ import {
   getDeliveryStatsByJobIds,
   getJobDisplayCounts,
   isInvalidDeliveryError,
+  type JobDeliveryStats,
   mergeJobDeliveryStats,
   resolveDisplayStatus,
 } from "@/lib/deliveries/stats";
+import { readOrFallback, STATS_NOTICE } from "@/lib/deliveries/safe-read";
 import { getJobById } from "@/lib/jobs/query";
 import { getAdminChrome } from "@/lib/admin/chrome";
 import {
@@ -75,10 +77,11 @@ export default async function ResendPage({
 
   const deliveries = await getDeliveriesForEmailJob(job);
   const children = isCampaignJob(job) ? await listChildJobs(job.id) : [];
-  const deliveryStatsMap = await getDeliveryStatsByJobIds([
-    job.id,
-    ...children.map((child) => child.id),
-  ]);
+  const { value: deliveryStatsMap, failed: statsFailed } = await readOrFallback(
+    () => getDeliveryStatsByJobIds([job.id, ...children.map((child) => child.id)]),
+    new Map<string, JobDeliveryStats>(),
+    "resend delivery stats",
+  );
   const stats = isCampaignJob(job)
     ? mergeJobDeliveryStats([
         deliveryStatsMap.get(job.id),
@@ -123,6 +126,7 @@ export default async function ResendPage({
         {flashError ? (
           <section className={styles.errorBanner}>{flashError}</section>
         ) : null}
+        {statsFailed ? <div className={styles.empty}>{STATS_NOTICE}</div> : null}
 
         {success ? (
           <section className={styles.successBanner}>

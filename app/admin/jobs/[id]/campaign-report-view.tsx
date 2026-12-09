@@ -83,6 +83,7 @@ export type CampaignReportViewProps = {
   content: { html: string; attachments: EmailAttachment[]; subject: string };
   deliveries: ReportDelivery[];
   query: ReportSearchParams;
+  notice?: string;
 };
 
 /** Everything on the campaign page below the top bar. Data comes in as props. */
@@ -94,6 +95,7 @@ export function CampaignReportView({
   content,
   deliveries,
   query,
+  notice,
 }: CampaignReportViewProps) {
   const isCampaign = isCampaignJob(job);
 
@@ -289,6 +291,7 @@ export function CampaignReportView({
         </header>
 
         {flashError ? <section className={adminStyles.errorBanner}>{flashError}</section> : null}
+        {notice ? <div className={adminStyles.empty}>{notice}</div> : null}
         {query.canceled ? <section className={adminStyles.successBanner}>Canceled.</section> : null}
         {query.sent ? <section className={adminStyles.successBanner}>Queued to send.</section> : null}
         {query.retried ? (

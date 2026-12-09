@@ -804,6 +804,24 @@ export async function getDeliveriesForJobs(
   return all;
 }
 
+/** The columns the campaign report, its CSV export and the retry check read. */
+export const REPORT_DELIVERY_COLUMNS =
+  "id, job_id, recipient, status, error, sent_at, delivered_at, opened_at, clicked_at, clicked_url, complained_at";
+
+/** Reads only `columns`; on a database that lacks one of them, reads `*` once instead. */
+export async function getDeliveriesForJobsNarrow(
+  jobIds: string[],
+  tenantId: string,
+  columns: string,
+): Promise<EmailDelivery[]> {
+  try {
+    return await getDeliveriesForJobs(jobIds, tenantId, columns);
+  } catch (error) {
+    if (!isMissingColumn({ message: (error as Error).message })) throw error;
+    return getDeliveriesForJobs(jobIds, tenantId, "*");
+  }
+}
+
 export function summarizeDeliveries(deliveries: EmailDelivery[]) {
   const opened = deliveries.filter((d) => d.opened_at !== null).length;
   const clicked = deliveries.filter((d) => d.clicked_at !== null).length;

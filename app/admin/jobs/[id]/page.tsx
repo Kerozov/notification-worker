@@ -4,7 +4,8 @@ import { getSupabaseAdmin } from "@/lib/db/supabase";
 import { hasAdminSession } from "@/lib/auth/admin";
 import { isCampaignJob, listChildJobs, resolveSendContent } from "@/lib/jobs/campaign";
 import { getJobById } from "@/lib/jobs/query";
-import { getDeliveriesForJobs } from "@/lib/deliveries/store";
+import { getDeliveriesForJobsNarrow, REPORT_DELIVERY_COLUMNS } from "@/lib/deliveries/store";
+import { readOrFallback, STATS_NOTICE } from "@/lib/deliveries/safe-read";
 import { getAdminChrome } from "@/lib/admin/chrome";
 import { AdminShell } from "../../shell";
 import { CampaignReportView, type ReportSearchParams } from "./campaign-report-view";
@@ -57,9 +58,15 @@ export default async function AdminJobPage({
 
   // One read of every delivery row; the report, the stats and the recipient
   // table are all computed from it.
-  const deliveries = await getDeliveriesForJobs(
-    [job.id, ...children.map((child) => child.id)],
-    job.tenant_id,
+  const { value: deliveries, failed: deliveriesFailed } = await readOrFallback(
+    () =>
+      getDeliveriesForJobsNarrow(
+        [job.id, ...children.map((child) => child.id)],
+        job.tenant_id,
+        REPORT_DELIVERY_COLUMNS,
+      ),
+    [],
+    "admin job deliveries",
   );
 
   return (
@@ -79,6 +86,7 @@ export default async function AdminJobPage({
         content={content}
         deliveries={deliveries}
         query={query}
+        notice={deliveriesFailed ? STATS_NOTICE : undefined}
       />
     </AdminShell>
   );

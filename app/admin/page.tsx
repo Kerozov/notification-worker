@@ -11,7 +11,12 @@ import {
   withRecipientCount,
 } from "@/lib/admin/job-query";
 import { resolveAdminEmailJobId } from "@/lib/admin/lookup";
-import { getDeliveryStatsByJobIds, mergeJobDeliveryStats } from "@/lib/deliveries/stats";
+import {
+  getDeliveryStatsByJobIds,
+  mergeJobDeliveryStats,
+  type JobDeliveryStats,
+} from "@/lib/deliveries/stats";
+import { readOrFallback, STATS_NOTICE } from "@/lib/deliveries/safe-read";
 import { listChildrenForParents } from "@/lib/jobs/campaign";
 import { listTenantsForAdmin } from "@/lib/tenants/store";
 import styles from "./admin.module.css";
@@ -290,14 +295,19 @@ export default async function AdminPage({
   const childrenByParent = await listChildrenForParents(campaignIds);
   const childIds = [...childrenByParent.values()].flat().map((job) => job.id);
 
-  const deliveryStats = await getDeliveryStatsByJobIds([
-    ...new Set([
-      ...emailJobs.map((job) => job.id),
-      ...smsJobs.map((job) => job.id),
-      ...failedEmail.map((job) => job.id),
-      ...childIds,
-    ]),
-  ]);
+  const { value: deliveryStats, failed: statsFailed } = await readOrFallback(
+    () =>
+      getDeliveryStatsByJobIds([
+        ...new Set([
+          ...emailJobs.map((job) => job.id),
+          ...smsJobs.map((job) => job.id),
+          ...failedEmail.map((job) => job.id),
+          ...childIds,
+        ]),
+      ]),
+    new Map<string, JobDeliveryStats>(),
+    "admin delivery stats",
+  );
 
   for (const job of [...emailJobs, ...failedEmail]) {
     if (job.kind !== "campaign") continue;
@@ -336,6 +346,8 @@ export default async function AdminPage({
       {flashError ? (
         <section className={styles.errorBanner}>{flashError}</section>
       ) : null}
+
+      {statsFailed ? <div className={styles.empty}>{STATS_NOTICE}</div> : null}
 
       {tenantsSchemaWarning ? (
         <section className={styles.errorBanner}>{tenantsSchemaWarning}</section>

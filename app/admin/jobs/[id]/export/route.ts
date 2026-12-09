@@ -5,7 +5,7 @@ import {
   parseRecipientQuery,
   recipientsCsv,
 } from "@/lib/admin/campaign-report";
-import { getDeliveriesForJobs } from "@/lib/deliveries/store";
+import { getDeliveriesForJobsNarrow, REPORT_DELIVERY_COLUMNS } from "@/lib/deliveries/store";
 import { isCampaignJob, listChildJobs } from "@/lib/jobs/campaign";
 import { getJobById } from "@/lib/jobs/query";
 
@@ -26,9 +26,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
   }
 
   const children = isCampaignJob(job) ? await listChildJobs(job.id) : [];
-  const deliveries = await getDeliveriesForJobs(
+  const deliveries = await getDeliveriesForJobsNarrow(
     [job.id, ...children.map((child) => child.id)],
     job.tenant_id,
+    REPORT_DELIVERY_COLUMNS,
   );
   const search = request.nextUrl.searchParams;
   const query = parseRecipientQuery({
