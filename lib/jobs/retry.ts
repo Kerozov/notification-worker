@@ -71,6 +71,8 @@ export type ManualRetryResult = {
  * Admin "Retry temporary bounces": every bounced or failed address of this
  * job (or campaign) whose error was temporary goes back in the same job's
  * queue and out again, paced per domain. Typos and dead mailboxes stay out.
+ * Pending rows of a closed (sent/failed) job, e.g. after an earlier reopen
+ * failed, are reopened too. A DB error on reopen throws.
  */
 export async function retryTemporaryFailures(
   jobId: string,
@@ -89,10 +91,6 @@ export async function retryTemporaryFailures(
     byJob.set(row.job_id, list);
   }
 
-  if (byJob.size === 0) {
-    return { queued: 0, jobs: 0 };
-  }
-
   const reopened: string[] = [];
   let queued = 0;
 
@@ -107,8 +105,25 @@ export async function retryTemporaryFailures(
       );
     }
     queued += rows.length;
-    await reopenSendJob(sendJobId);
+    await reopenSendJob(sendJobId, { throwOnError: true });
     reopened.push(sendJobId);
+  }
+
+  // Pending rows of a closed job (an earlier reopen failed): reopen it now.
+  const stuck = new Map<string, number>();
+  for (const row of deliveries) {
+    if (row.status !== "pending" || byJob.has(row.job_id)) continue;
+    stuck.set(row.job_id, (stuck.get(row.job_id) ?? 0) + 1);
+  }
+  for (const [id, count] of stuck) {
+    if (await reopenSendJob(id, { throwOnError: true })) {
+      reopened.push(id);
+      queued += count;
+    }
+  }
+
+  if (reopened.length === 0) {
+    return { queued: 0, jobs: 0 };
   }
 
   const schedule = await import("@/lib/trigger/schedule");
