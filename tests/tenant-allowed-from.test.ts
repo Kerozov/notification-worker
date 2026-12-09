@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { NextRequest } from "next/server";
 import { POST as sendPost } from "@/app/api/v1/send/route";
 import { clearTenantCache } from "@/lib/tenants/cache";
-import { fromDomainError, parseAllowedFromDomains } from "@/lib/tenants/from-domains";
+import { fromDomainError, parseAllowedFromDomains, tenantFromError } from "@/lib/tenants/from-domains";
 
 const realFetch = globalThis.fetch;
 const KEYS = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ZEPTOMAIL_API_KEY", "TRIGGER_SECRET_KEY"] as const;
@@ -85,6 +85,28 @@ describe("allowed From domains: matching", () => {
   });
 });
 
+describe("tenantFromError", () => {
+  const t = { allowed_from_domains: ["example.com"], default_from: "News <news@other.bg>" };
+
+  test("empty from is null", () => {
+    expect(tenantFromError(undefined, t)).toBeNull();
+    expect(tenantFromError(null, t)).toBeNull();
+    expect(tenantFromError("", t)).toBeNull();
+  });
+
+  test("same address, different case and display name is null", () => {
+    expect(tenantFromError("Other <NEWS@Other.bg>", t)).toBeNull();
+  });
+
+  test("no allowlist is null", () => {
+    expect(tenantFromError("x@other.bg", { ...t, allowed_from_domains: null })).toBeNull();
+  });
+
+  test("other address outside the list is rejected", () => {
+    expect(tenantFromError("x@other.bg", t)).toBe("From domain other.bg is not allowed for this tenant");
+  });
+});
+
 describe("allowed From domains: admin parsing", () => {
   test("lines and commas, trimmed, lowercased, deduped", () => {
     expect(parseAllowedFromDomains(" Example.com,\nnews.test.bg\r\n example.com ")).toEqual([
@@ -133,6 +155,19 @@ describe("allowed From domains: POST /api/v1/send", () => {
   test("a tenant default From outside the list is not blocked", async () => {
     tenantRow = tenant("t-from-default", { allowed_from_domains: ["example.com"] });
     expect(((await send("t-from-default")).body.error ?? "")).not.toContain("not allowed");
+  });
+
+  test("default From passed explicitly is not blocked, another address on its domain is", async () => {
+    tenantRow = tenant("t-from-default-explicit", {
+      allowed_from_domains: ["example.com"],
+      default_from: "News <news@other.bg>",
+    });
+    const ok = await send("t-from-default-explicit", "Other Name <NEWS@other.bg>");
+    expect(ok.body.error ?? "").not.toContain("not allowed");
+    clearTenantCache();
+    const bad = await send("t-from-default-explicit", "x@other.bg");
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe("From domain other.bg is not allowed for this tenant");
   });
 
   test("missing column: row without it still authenticates", async () => {

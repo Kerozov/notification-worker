@@ -1,3 +1,4 @@
+import type { Tenant } from "@/lib/db/supabase";
 import { parseAddress } from "@/lib/email/send";
 
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -37,4 +38,16 @@ export function fromDomainError(
   });
 
   return ok ? null : `From domain ${domain} is not allowed for this tenant`;
+}
+
+/** Like fromDomainError, but the tenant's own default_from address always passes. */
+export function tenantFromError(
+  from: string | null | undefined,
+  tenant: Pick<Tenant, "allowed_from_domains" | "default_from">,
+): string | null {
+  if (!from) return null;
+  const norm = (value: string) => parseAddress(value).address.trim().toLowerCase();
+  if (tenant.default_from && norm(from) === norm(tenant.default_from)) return null;
+
+  return fromDomainError(from, tenant.allowed_from_domains);
 }

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { fromDomainError } from "@/lib/tenants/from-domains";
+import { tenantFromError } from "@/lib/tenants/from-domains";
 import {
   resolveTenantFromRequest,
   unauthorizedResponse,
@@ -57,9 +57,7 @@ export async function POST(request: NextRequest) {
   }
 
   const from = resolveJobFrom(parsed.data.from, tenant);
-  const fromError = parsed.data.from
-    ? fromDomainError(parsed.data.from, tenant.allowed_from_domains)
-    : null;
+  const fromError = tenantFromError(parsed.data.from, tenant);
 
   if (fromError) {
     return Response.json({ error: fromError }, { status: 400 });
