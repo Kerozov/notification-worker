@@ -3,7 +3,8 @@ import {
   resolveTenantFromRequest,
   unauthorizedResponse,
 } from "@/lib/auth/tenant";
-import { removeRecipientsFromPendingJob } from "@/lib/jobs/process";
+import { removeRecipientsFromJob } from "@/lib/jobs/campaign";
+import { isUuid } from "@/lib/jobs/query";
 import { removeRecipientsBodySchema } from "@/lib/validation/email-job";
 
 type RouteContext = {
@@ -18,6 +19,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   const { id } = await context.params;
+  if (!isUuid(id)) {
+    return Response.json({ error: "Job not found" }, { status: 404 });
+  }
 
   let body: unknown;
   try {
@@ -35,10 +39,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   try {
-    const job = await removeRecipientsFromPendingJob(
+    const report = { notRemoved: [] as string[] };
+    const job = await removeRecipientsFromJob(
       tenant.id,
       id,
       parsed.data.emails,
+      report,
     );
 
     if (!job) {
@@ -53,10 +59,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       status: job.status,
       recipientCount: job.recipients.length,
       recipients: job.recipients,
+      // Still on the campaign: their pocket does not exist yet or is sending.
+      notRemoved: report.notRemoved,
     });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to update recipients";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("POST /jobs/[id]/recipients/remove:", error);
+    return Response.json({ error: "Failed to update recipients" }, { status: 500 });
   }
 }

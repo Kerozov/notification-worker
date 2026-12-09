@@ -4,7 +4,7 @@ import {
   unauthorizedResponse,
 } from "@/lib/auth/tenant";
 import { cancelPendingJob } from "@/lib/jobs/process";
-import { getJobForTenant } from "@/lib/jobs/query";
+import { getJobForTenant, isUuid } from "@/lib/jobs/query";
 import {
   formatDeliveryRow,
   summarizeDeliveries,
@@ -73,6 +73,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
   }
 
   const { id } = await context.params;
+  if (!isUuid(id)) {
+    return Response.json({ error: "Job not found" }, { status: 404 });
+  }
+
   const params = request.nextUrl.searchParams;
   const includeRecipients = params.get("recipients") === "true";
   const notOpenedOnly = params.get("notOpened") === "true";
@@ -263,10 +267,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     return Response.json(response);
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to load job";
-
-    return Response.json({ error: message }, { status: 500 });
+    console.error("GET /jobs/[id]:", error);
+    return Response.json({ error: "Failed to load job" }, { status: 500 });
   }
 }
 
@@ -278,6 +280,9 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
   }
 
   const { id } = await context.params;
+  if (!isUuid(id)) {
+    return Response.json({ error: "Job not found" }, { status: 404 });
+  }
 
   try {
     const job = await cancelPendingJob(tenant.id, id);
@@ -303,9 +308,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       { status: 409 },
     );
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to cancel job";
-
-    return Response.json({ error: message }, { status: 500 });
+    console.error("DELETE /jobs/[id]:", error);
+    return Response.json({ error: "Failed to cancel job" }, { status: 500 });
   }
 }

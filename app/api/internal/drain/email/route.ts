@@ -42,9 +42,8 @@ export async function POST(request: NextRequest) {
   try {
     return Response.json(await drain());
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Email drain failed";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("email drain:", error);
+    return Response.json({ error: "Email drain failed" }, { status: 500 });
   }
 }
 

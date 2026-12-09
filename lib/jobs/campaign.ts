@@ -12,7 +12,7 @@ import {
   markDeliveriesCanceled,
   movePendingDelivery,
 } from "@/lib/deliveries/store";
-import { getJobById } from "@/lib/jobs/query";
+import { getJobById, isUuid } from "@/lib/jobs/query";
 import {
   chunkItems,
   parseJobMerge,
@@ -39,12 +39,17 @@ export function isMissingCampaignColumns(
   );
 }
 
-/** Parent key `camp-xyz`, child `camp-xyz~0` — `~` does not collide with old `-0` chunks. */
+/**
+ * Parent key `camp-xyz`, child `camp-xyz~0` — `~` does not collide with old `-0` chunks.
+ * Without a parent key the child key comes from the parent id (`campaign:<id>~0`),
+ * so two creators of the same pocket collide on the unique index.
+ */
 export function childIdempotencyKey(
   parentKey: string | null | undefined,
   index: number,
+  parentId?: string,
 ): string | null {
-  if (!parentKey) return null;
+  if (!parentKey) return parentId ? `campaign:${parentId}~${index}` : null;
   return `${parentKey}~${index}`;
 }
 
@@ -176,7 +181,7 @@ const CHILD_STATE_SELECT =
 
 /** What refreshCampaignParent reads from the parent. */
 const PARENT_STATE_SELECT =
-  "id, tenant_id, status, recipients, sent_count, failed_count, sent_at, kind, parent_id";
+  "id, tenant_id, status, recipients, sent_count, failed_count, sent_at, created_at, kind, parent_id";
 
 const CHILD_PAGE = 1000;
 
@@ -380,6 +385,18 @@ async function insertJobRows(rows: Record<string, unknown>[]): Promise<EmailJob[
       );
     }
 
+    if (error && isUniqueViolation(error)) {
+      // A pocket with this key already exists: insert one by one and skip it.
+      for (const row of slice) {
+        try {
+          created.push(await insertJobRow(row));
+        } catch (rowError) {
+          if (!isUniqueViolation(rowError)) throw rowError;
+        }
+      }
+      continue;
+    }
+
     if (error) {
       throwDbError(error);
     }
@@ -451,7 +468,7 @@ function childRowsForChunks(
 
   return chunks.map((recipients, index) => ({
     tenant_id: parent.tenant_id,
-    idempotency_key: childIdempotencyKey(parentKey, startIndex + index),
+    idempotency_key: childIdempotencyKey(parentKey, startIndex + index, parent.id),
     status: "pending" as const,
     send_at: parent.send_at,
     subject: parent.subject || input.subject,
@@ -660,9 +677,19 @@ export function cancellableSendState(
   return now - at >= DEAD_STEP_MS ? "dead-step" : null;
 }
 
-async function cancelPendingSendRow(job: EmailJob): Promise<EmailJob | null> {
+/**
+ * `live`: a campaign is being cancelled, so a pocket that is sending right now
+ * is cancelled too; its step stops at the next heartbeat.
+ */
+async function cancelPendingSendRow(
+  job: EmailJob,
+  live = false,
+): Promise<EmailJob | null> {
   const now = Date.now();
-  const state = cancellableSendState(job, now);
+  const state =
+    live && job.status === "processing"
+      ? "live"
+      : cancellableSendState(job, now);
   if (!state) {
     return null;
   }
@@ -687,9 +714,11 @@ async function cancelPendingSendRow(job: EmailJob): Promise<EmailJob | null> {
   update =
     state === "pending"
       ? update.eq("status", "pending")
-      : update
-          .eq("status", "processing")
-          .lt("updated_at", new Date(now - DEAD_STEP_MS).toISOString());
+      : state === "live"
+        ? update.eq("status", "processing")
+        : update
+            .eq("status", "processing")
+            .lt("updated_at", new Date(now - DEAD_STEP_MS).toISOString());
   if (standalone) {
     update = update.eq("sent_count", 0);
   }
@@ -717,12 +746,28 @@ async function cancelPendingSendRow(job: EmailJob): Promise<EmailJob | null> {
   return canceled;
 }
 
-export async function cancelPendingChildren(parentId: string): Promise<EmailJob[]> {
-  const children = await listChildJobs(parentId);
+export async function cancelPendingChildren(
+  parentId: string,
+): Promise<EmailJob[]> {
+  const supabase = getSupabaseAdmin();
+  // A canceled parent never gets new pockets from heal or a retry.
+  const { error } = await supabase
+    .from("email_jobs")
+    .update({ status: "canceled", updated_at: new Date().toISOString() })
+    .eq("id", parentId)
+    .in("status", ["pending", "processing"]);
+  if (error) {
+    throw new Error(error.message);
+  }
+
   const canceled: EmailJob[] = [];
-  for (const child of children) {
-    const result = await cancelPendingSendRow(child);
-    if (result) canceled.push(result);
+  // Second pass: a pocket that started while the first pass ran is cancelled too.
+  for (let pass = 0; pass < 2; pass++) {
+    const children = await listChildJobs(parentId);
+    for (const child of children) {
+      const result = await cancelPendingSendRow(child, true);
+      if (result) canceled.push(result);
+    }
   }
   await refreshCampaignParent(parentId, false);
   return canceled;
@@ -732,6 +777,7 @@ export async function cancelEmailJob(
   jobId: string,
   tenantId?: string,
 ): Promise<EmailJob | null> {
+  if (!isUuid(jobId)) return null;
   const supabase = getSupabaseAdmin();
   let query = supabase.from("email_jobs").select("*").eq("id", jobId);
   if (tenantId) {
@@ -752,7 +798,7 @@ export async function cancelEmailJob(
       return null;
     }
     await cancelPendingChildren(job.id);
-    return getJobById(job.id);
+    return refreshCampaignParent(job.id);
   }
 
   return cancelPendingSendRow(job);
@@ -798,11 +844,17 @@ async function patchPendingRecipients(
   return data ? asEmailJob(data) : job;
 }
 
+/**
+ * `report.notRemoved` (optional) gets the addresses that are still on the job
+ * because their pocket does not exist yet or is already sending.
+ */
 export async function removeRecipientsFromJob(
   tenantId: string,
   jobId: string,
   emails: string[],
+  report?: { notRemoved: string[] },
 ): Promise<EmailJob | null> {
+  if (!isUuid(jobId)) return null;
   const remove = [
     ...new Set(emails.map((value) => value.trim().toLowerCase()).filter(Boolean)),
   ];
@@ -850,6 +902,13 @@ export async function removeRecipientsFromJob(
         const index = children.findIndex((item) => item.id === child.id);
         if (index >= 0) children[index] = updated;
       }
+    }
+
+    if (report) {
+      const onJob = new Set(job.recipients.map(normalizeRecipient));
+      report.notRemoved = remove.filter(
+        (email) => onJob.has(email) && !removed.includes(email),
+      );
     }
 
     if (removed.length === 0) {
@@ -1055,6 +1114,7 @@ export async function replaceRecipientInJob(
   toRaw: string,
   fields?: RecipientMerge,
 ): Promise<{ job: EmailJob; outcome: ReplaceRecipientOutcome } | null> {
+  if (!isUuid(jobId)) return null;
   const from = normalizeRecipient(fromRaw);
   const to = normalizeRecipient(toRaw);
 
@@ -1120,7 +1180,7 @@ export async function getDeliveriesForEmailJob(job: EmailJob) {
  */
 export async function findOpenCampaigns(
   limit = 10,
-  options: { windowMs?: number | null; now?: number } = {},
+  options: { windowMs?: number | null; now?: number; minAgeMs?: number } = {},
 ): Promise<EmailJob[]> {
   const supabase = getSupabaseAdmin();
   const now = options.now ?? Date.now();
@@ -1130,6 +1190,9 @@ export async function findOpenCampaigns(
     .eq("kind", "campaign")
     .in("status", ["pending", "processing"])
     .lte("send_at", new Date(now).toISOString());
+  if (options.minAgeMs) {
+    query = query.lte("created_at", new Date(now - options.minAgeMs).toISOString());
+  }
   if (options.windowMs != null) {
     const since = new Date(now - options.windowMs).toISOString();
     query = query.or(`send_at.gte.${since},updated_at.gte.${since}`);
@@ -1151,6 +1214,12 @@ export async function findOpenCampaigns(
  * then hand only the new pockets to Trigger. Already-pending pockets are left
  * alone — re-triggering them on every heal would stampede the queue.
  */
+/** A parent this young may still be getting its pockets from its creator. */
+export const HEAL_MIN_PARENT_AGE_MS = 2 * 60_000;
+
+const isTerminalStatus = (status: string) =>
+  status === "sent" || status === "failed" || status === "canceled";
+
 export async function healOpenCampaigns(
   limit = 10,
   options: { windowMs?: number | null } = {},
@@ -1158,13 +1227,27 @@ export async function healOpenCampaigns(
   campaigns: number;
   created: number;
 }> {
-  const campaigns = await findOpenCampaigns(limit, options);
+  const campaigns = await findOpenCampaigns(limit, {
+    ...options,
+    minAgeMs: HEAL_MIN_PARENT_AGE_MS,
+  });
   let created = 0;
 
   for (const open of campaigns) {
     const before = await listChildJobs(open.id, CHILD_STATE_SELECT);
     // Nothing missing: skip without loading the wide parent row (html/merge).
-    if (missingRecipientChunks(open.recipients, before).length === 0) continue;
+    if (missingRecipientChunks(open.recipients, before).length === 0) {
+      // Two pockets finishing together can leave the parent open: close it.
+      if (
+        before.length > 0 &&
+        before.every((child) => isTerminalStatus(child.status)) &&
+        campaignStatusFromChildren(open.status, open.recipients, before) !==
+          open.status
+      ) {
+        await refreshCampaignParent(open.id, false);
+      }
+      continue;
+    }
     const parent = await getJobById(open.id);
     if (!parent) continue;
     const beforeIds = new Set(before.map((child) => child.id));

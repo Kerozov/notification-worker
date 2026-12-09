@@ -30,8 +30,7 @@ export async function GET(request: NextRequest) {
     const children = isCampaignJob(job) ? await listChildJobs(job.id) : [];
     return Response.json(toJobResponse(job, [], children));
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to look up job";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("GET /jobs/lookup:", error);
+    return Response.json({ error: "Failed to look up job" }, { status: 500 });
   }
 }

@@ -158,6 +158,9 @@ export function planDrain(input: DrainPlanInput): string[] {
 const SELECT =
   "id, status, parent_id, sent_count, failed_count, send_at, updated_at";
 const QUEUE_CONCURRENCY = 8;
+const PENDING_PAGE = 200;
+const POCKET_MAX_PAGES = 5;
+const UNSTARTED_PER_PARENT = 3;
 
 async function mapLimit<T, R>(
   items: T[],
@@ -232,13 +235,19 @@ export async function findDrainJobs(options: {
     ? `send_at.gte.${since},updated_at.gte.${since}`
     : null;
 
-  let pendingQuery = supabase
-    .from("email_jobs")
-    .select(SELECT)
-    .eq("status", "pending")
-    .eq("kind", "send")
-    .lte("send_at", nowIso);
-  if (recentFilter) pendingQuery = pendingQuery.or(recentFilter);
+  // Standalone mail and campaign pockets are read apart: a big campaign's
+  // unstarted pockets must not push a lost standalone email (or another
+  // campaign's pocket) out of the first 200 rows.
+  const duePending = () => {
+    let query = supabase
+      .from("email_jobs")
+      .select(SELECT)
+      .eq("status", "pending")
+      .eq("kind", "send")
+      .lte("send_at", nowIso);
+    if (recentFilter) query = query.or(recentFilter);
+    return query.order("send_at", { ascending: true }).order("id", { ascending: true });
+  };
 
   let staleQuery = supabase
     .from("email_jobs")
@@ -248,18 +257,56 @@ export async function findDrainJobs(options: {
     .lt("updated_at", staleBefore);
   if (since) staleQuery = staleQuery.gte("updated_at", since);
 
-  const [pendingResult, staleResult] = await Promise.all([
-    pendingQuery.order("send_at", { ascending: true }).limit(200),
+  const [standaloneResult, staleResult] = await Promise.all([
+    duePending().is("parent_id", null).limit(PENDING_PAGE),
     staleQuery.order("updated_at", { ascending: true }).limit(50),
   ]);
 
-  if (pendingResult.error) {
-    if (isMissingCampaignColumns(pendingResult.error)) return [];
-    throw new Error(pendingResult.error.message);
+  if (standaloneResult.error) {
+    if (isMissingCampaignColumns(standaloneResult.error)) return [];
+    throw new Error(standaloneResult.error.message);
   }
   if (staleResult.error) throw new Error(staleResult.error.message);
 
-  const pending = (pendingResult.data ?? []).map(asDrainJob);
+  // Pockets: page past the first rows until enough of them could be picked
+  // (overdue, one unstarted per campaign), at most POCKET_MAX_PAGES pages.
+  const pockets: DrainJob[] = [];
+  const overdueAt = (job: DrainJob) =>
+    now - time(job.send_at) >= DRAIN_GRACE_MS &&
+    now - time(job.updated_at) >= DRAIN_GRACE_MS;
+  for (let page = 0; page < POCKET_MAX_PAGES; page++) {
+    const { data, error } = await duePending()
+      .not("parent_id", "is", null)
+      .range(page * PENDING_PAGE, (page + 1) * PENDING_PAGE - 1);
+    if (error) {
+      if (isMissingCampaignColumns(error)) break;
+      throw new Error(error.message);
+    }
+    const rows = (data ?? []).map(asDrainJob);
+    pockets.push(...rows);
+
+    const started = pockets.filter((job) => overdueAt(job) && !isUnstarted(job));
+    const unstartedParents = new Set(
+      pockets
+        .filter((job) => overdueAt(job) && isUnstarted(job))
+        .map((job) => job.parent_id),
+    );
+    if (started.length + unstartedParents.size >= options.limit) break;
+    if (rows.length < PENDING_PAGE) break;
+  }
+
+  // The drain starts one unstarted pocket per campaign: a few per campaign
+  // are plenty, and each one costs a queue read below.
+  const perParent = new Map<string, number>();
+  const pending = [
+    ...(standaloneResult.data ?? []).map(asDrainJob),
+    ...pockets.filter((job) => {
+      if (!job.parent_id || !isUnstarted(job)) return true;
+      const n = (perParent.get(job.parent_id) ?? 0) + 1;
+      perParent.set(job.parent_id, n);
+      return n <= UNSTARTED_PER_PARENT;
+    }),
+  ];
   const staleProcessing = (staleResult.data ?? []).map(asDrainJob);
 
   // Only jobs old enough to be overdue need their queue read.

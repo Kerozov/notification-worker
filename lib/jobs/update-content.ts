@@ -1,5 +1,5 @@
 import { getSupabaseAdmin, type EmailJob, type EmailJobStatus } from "@/lib/db/supabase";
-import { getJobForTenant } from "@/lib/jobs/query";
+import { getJobForTenant, isUuid } from "@/lib/jobs/query";
 import { isMissingCampaignColumns } from "@/lib/jobs/campaign";
 
 /**
@@ -112,6 +112,7 @@ export async function updatePendingJobContent(
   update: ContentUpdate,
 ): Promise<ContentUpdateOutcome> {
   try {
+    if (!isUuid(update.jobId)) return { jobId: update.jobId, outcome: "not_found" };
     if (await guardedUpdate(tenantId, update)) {
       return { jobId: update.jobId, outcome: "updated" };
     }
@@ -122,7 +123,7 @@ export async function updatePendingJobContent(
   } catch (error) {
     const message = error instanceof Error ? error.message : "Update failed";
     console.error(`updatePendingJobContent ${update.jobId}:`, message);
-    return { jobId: update.jobId, outcome: "error", error: message };
+    return { jobId: update.jobId, outcome: "error", error: "Update failed" };
   }
 }
 

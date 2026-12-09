@@ -4,6 +4,7 @@ import {
   unauthorizedResponse,
 } from "@/lib/auth/tenant";
 import { replaceRecipientInJob } from "@/lib/jobs/campaign";
+import { isUuid } from "@/lib/jobs/query";
 import {
   normalizeRecipients,
   parseJobMerge,
@@ -27,6 +28,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   const { id } = await context.params;
+  if (!isUuid(id)) {
+    return Response.json({ error: "Job not found" }, { status: 404 });
+  }
 
   let body: unknown;
   try {
@@ -74,8 +78,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       { status },
     );
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to replace recipient";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("POST /jobs/[id]/recipients/replace:", error);
+    return Response.json({ error: "Failed to replace recipient" }, { status: 500 });
   }
 }

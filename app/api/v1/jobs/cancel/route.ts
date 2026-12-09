@@ -4,6 +4,7 @@ import {
   unauthorizedResponse,
 } from "@/lib/auth/tenant";
 import { cancelPendingJobs } from "@/lib/jobs/process";
+import { isUuid } from "@/lib/jobs/query";
 import { cancelJobsBodySchema } from "@/lib/validation/email-job";
 
 export async function POST(request: NextRequest) {
@@ -29,14 +30,17 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const jobs = await cancelPendingJobs(tenant.id, parsed.data);
+    // A malformed id is a job that does not exist, not a database error.
+    const jobs = await cancelPendingJobs(tenant.id, {
+      ...parsed.data,
+      jobIds: parsed.data.jobIds?.filter(isUuid),
+    });
     return Response.json({
       canceled: jobs.length,
       jobIds: jobs.map((job) => job.id),
     });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to cancel jobs";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("POST /jobs/cancel:", error);
+    return Response.json({ error: "Failed to cancel jobs" }, { status: 500 });
   }
 }
