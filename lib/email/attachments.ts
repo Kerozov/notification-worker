@@ -1,3 +1,4 @@
+import { assertPublicHost, BlockedHostError } from "@/lib/net/ssrf";
 import type { EmailAttachment } from "@/lib/validation/email-job";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
@@ -102,6 +103,14 @@ async function fetchWithSafeRedirects(
   let current = start;
 
   for (let hop = 0; hop < 4; hop += 1) {
+    try {
+      await assertPublicHost(current.hostname);
+    } catch (error) {
+      if (error instanceof BlockedHostError) {
+        throw new PermanentAttachmentError(`Attachment URL host is not allowed (${filename})`);
+      }
+      throw error;
+    }
     const response = await fetch(current, {
       method: "GET",
       redirect: "manual",

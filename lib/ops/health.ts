@@ -59,6 +59,7 @@ export type HealthReport = HealthSnapshot & {
   status: "ok" | "warn" | "critical";
   problems: Problem[];
   checkedAt: string;
+  config: { zeptomailWebhookAuth: boolean };
 };
 
 const ids = (jobs: { id: string }[]) => jobs.map((job) => job.id);
@@ -146,7 +147,14 @@ export function assessHealth(
       ? "warn"
       : "ok";
 
-  return { ...snapshot, status, problems, checkedAt: new Date(now).toISOString() };
+  return {
+    ...snapshot,
+    status,
+    problems,
+    checkedAt: new Date(now).toISOString(),
+    // Informational only: never a problem, never changes status.
+    config: { zeptomailWebhookAuth: Boolean(process.env.ZEPTOMAIL_WEBHOOK_SECRET) },
+  };
 }
 
 type JobRow = {
@@ -274,11 +282,13 @@ export async function collectHealth(now = Date.now()): Promise<HealthSnapshot> {
   // A pending job that waits for a planned retry (next_attempt_at in the future) is not overdue.
   let overdueRows = must(overdueEmail, "overdue email") as JobRow[];
   if (overdueRows.length) {
-    const waiting = await supabase.from("email_deliveries").select("job_id")
-      .in("job_id", overdueRows.map((row) => row.id))
-      .gt("next_attempt_at", new Date(now).toISOString());
-    if (!waiting.error) {
-      const later = new Set((waiting.data ?? []).map((row: { job_id: string }) => row.job_id));
+    const nowIso = new Date(now).toISOString();
+    // One row per job at most: a job with many waiting deliveries must not return them all.
+    const checks = await Promise.all(overdueRows.map((row) =>
+      supabase.from("email_deliveries").select("job_id")
+        .eq("job_id", row.id).gt("next_attempt_at", nowIso).limit(1)));
+    if (!checks.some((check) => check.error)) {
+      const later = new Set(checks.flatMap((check) => (check.data ?? []).map((row: { job_id: string }) => row.job_id)));
       overdueRows = overdueRows.filter((row) => !later.has(row.id));
     }
   }

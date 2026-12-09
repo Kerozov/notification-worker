@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/db/supabase";
+import { assertPublicHost } from "@/lib/net/ssrf";
 
 /**
  * Delivery events pushed to the client that sent the mail.
@@ -54,7 +55,7 @@ export function validateHookUrl(raw: unknown): string | null {
     return null;
   }
   if (url.protocol !== "https:" || url.username || url.password) return null;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -81,6 +82,7 @@ export async function saveTenantHook(
   url: string,
   token: string,
 ): Promise<void> {
+  await assertPublicHost(new URL(url).hostname);
   const { error } = await getSupabaseAdmin()
     .from("tenant_event_hooks")
     .upsert(
@@ -132,6 +134,7 @@ async function push(hook: Hook, events: OutgoingDeliveryEvent[]): Promise<void> 
   const supabase = getSupabaseAdmin();
   const now = () => new Date().toISOString();
   try {
+    await assertPublicHost(new URL(hook.url).hostname);
     for (let i = 0; i < events.length; i += MAX_EVENTS_PER_PUSH) {
       const res = await fetch(hook.url, {
         method: "POST",
