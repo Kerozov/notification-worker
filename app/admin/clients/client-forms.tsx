@@ -58,6 +58,7 @@ export function ClientForm({
     canActForTenants?: boolean;
     notifierWebinars?: boolean;
     notifierWebinarId?: string | null;
+    allowedFromDomains?: string[] | null;
   };
 }) {
   const action = mode === "create" ? createClientAction : updateClientAction;
@@ -131,6 +132,23 @@ export function ClientForm({
             placeholder="Vessie"
           />
         </label>
+
+        {mode === "edit" ? (
+          <label className={`${styles.formField} ${styles.formFieldWide}`}>
+            <span className={styles.formLabel}>Allowed From domains</span>
+            <textarea
+              className={styles.formInput}
+              name="allowedFromDomains"
+              rows={3}
+              defaultValue={(defaults?.allowedFromDomains ?? []).join("\n")}
+              placeholder="example.com"
+            />
+            <span className={styles.formHint}>
+              One per line or comma separated; subdomains are included. Empty =
+              every domain allowed. Does not apply to the default From above.
+            </span>
+          </label>
+        ) : null}
 
         <label className={`${styles.formField} ${styles.formFieldWide}`}>
           <span className={styles.formLabel}>Notifier API key (optional)</span>

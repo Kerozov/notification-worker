@@ -103,6 +103,7 @@ export default async function EditClientPage({
             canActForTenants: tenant.can_act_for_tenants === true,
             notifierWebinars: tenant.notifier_webinars === true,
             notifierWebinarId: tenant.notifier_webinar_id ?? null,
+            allowedFromDomains: tenant.allowed_from_domains ?? null,
           }}
         />
       </section>

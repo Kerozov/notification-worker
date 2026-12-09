@@ -432,6 +432,7 @@ Jarvis only reads on its own. Every POST runs after the owner approves it in Tel
 - Max 50,000 recipients per HTTP request. The worker keeps that list on a parent campaign job and sends in pockets of 250 (ZeptoMail is batched 50/request).
 - Admin lists the campaign. Open / expand it to cancel the campaign, one pocket, or one address, and to resend failures.
 - Max 500 jobs/minute per tenant (override with `MAX_JOBS_PER_MINUTE`)
+- Allowed From domains (migration `032`, column `tenants.allowed_from_domains`, admin → client): when the list is set, `send`, `schedule` and `jobs/batch` answer `400` (`From domain x.com is not allowed for this tenant`) for a `from` outside it. Matching is case-insensitive: the domain itself or any subdomain. NULL or empty = every domain allowed (the default). The tenant's own `default_from` is never blocked. Before the migration runs the setting reads as empty.
 - Idempotency: same `tenant + idempotencyKey` returns the existing job
 - Optional `merge`: `{ "person@x.com": { "name": "Ivan", "unsubscribe_url": "https://…" } }` for ZeptoMail `{{name}}` tags in subject/html
 - `POST /api/v1/jobs/:id/recipients/remove` drops addresses from a pending job (unsubscribe)

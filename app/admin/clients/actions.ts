@@ -100,6 +100,9 @@ export async function updateClientAction(formData: FormData): Promise<void> {
       notifierWebinarId: formData.has("notifierWebinarsField")
         ? String(formData.get("notifierWebinarId") ?? "")
         : undefined,
+      allowedFromDomains: formData.has("allowedFromDomains")
+        ? String(formData.get("allowedFromDomains"))
+        : undefined,
     });
   } catch (error) {
     errorMessage =

@@ -7,6 +7,7 @@ import {
   checkTenantJobRateLimit,
   rateLimitResponse,
 } from "@/lib/rate-limit/tenant";
+import { fromDomainError } from "@/lib/tenants/from-domains";
 import { createEmailJob, resolveJobFrom } from "@/lib/jobs/process";
 import {
   assertCanDispatchAt,
@@ -64,6 +65,13 @@ export async function POST(request: NextRequest) {
 
   try {
     const from = resolveJobFrom(parsed.data.from, tenant);
+    const fromError = parsed.data.from
+      ? fromDomainError(parsed.data.from, tenant.allowed_from_domains)
+      : null;
+
+    if (fromError) {
+      return Response.json({ error: fromError }, { status: 400 });
+    }
 
     if (!from) {
       return Response.json(

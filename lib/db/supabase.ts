@@ -21,6 +21,8 @@ export type Tenant = {
   notifier_webinars?: boolean | null;
   /** The Notifier webinar used when the caller names none. */
   notifier_webinar_id?: string | null;
+  /** From domains the key may use; null/empty = all. Missing before migration 032. */
+  allowed_from_domains?: string[] | null;
   created_at: string;
   /**
    * Set only on the tenant a request resolved to through an extra key

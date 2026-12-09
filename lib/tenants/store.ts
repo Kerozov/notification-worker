@@ -3,6 +3,7 @@ import { hashApiKey } from "@/lib/auth/tenant";
 import { asTenant, getSupabaseAdmin, Tenant } from "@/lib/db/supabase";
 import { clearTenantCache } from "@/lib/tenants/cache";
 import { parseNotifierWebinarId } from "@/lib/sms/notifier-webinars";
+import { parseAllowedFromDomains } from "@/lib/tenants/from-domains";
 
 export type TenantAdminRow = {
   id: string;
@@ -38,6 +39,8 @@ export type UpdateTenantInput = {
   notifierWebinars?: boolean;
   /** Left out keeps what is stored; "" clears. A join link is refused. */
   notifierWebinarId?: string;
+  /** Left out keeps what is stored; "" clears (all domains allowed). */
+  allowedFromDomains?: string;
 };
 
 const SLUG_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
@@ -183,7 +186,7 @@ export async function updateTenant(
     throw new Error("Name is required");
   }
 
-  const patch: Record<string, string | boolean | null> = {
+  const patch: Record<string, string | string[] | boolean | null> = {
     name,
     default_from: emptyToNull(input.defaultFrom),
     default_reply_to: emptyToNull(input.defaultReplyTo),
@@ -209,6 +212,12 @@ export async function updateTenant(
     patch.notifier_webinars = input.notifierWebinars;
   }
 
+  let allowedFromDomains: string[] | null | undefined;
+  if (input.allowedFromDomains !== undefined) {
+    allowedFromDomains = parseAllowedFromDomains(input.allowedFromDomains);
+    patch.allowed_from_domains = allowedFromDomains;
+  }
+
   if (input.clearNotifierKey) {
     patch.notifier_api_key = null;
   } else if (input.notifierApiKey?.trim()) {
@@ -217,12 +226,22 @@ export async function updateTenant(
 
   const supabase = getSupabaseAdmin();
 
-  const { data, error } = await supabase
-    .from("tenants")
-    .update(patch)
-    .eq("slug", slug)
-    .select("*")
-    .maybeSingle();
+  const run = (p: typeof patch) =>
+    supabase.from("tenants").update(p).eq("slug", slug).select("*").maybeSingle();
+
+  let { data, error } = await run(patch);
+
+  // Before migration 032 the column is missing: an empty list changes nothing, a real one cannot be saved.
+  if (error && /allowed_from_domains/.test(error.message)) {
+    if (allowedFromDomains) {
+      throw new Error(
+        "Allowed From domains need migration 032_tenant_allowed_from_domains — not applied yet",
+      );
+    }
+    const { allowed_from_domains: _skip, ...rest } = patch;
+    void _skip;
+    ({ data, error } = await run(rest));
+  }
 
   if (error) {
     if (error.code === "42703" && error.message.includes("notifier_webinar")) {
