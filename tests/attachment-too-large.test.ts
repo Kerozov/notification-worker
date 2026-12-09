@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   loadZeptoAttachments,
   PermanentAttachmentError,
 } from "@/lib/email/attachments";
+import { setHostLookup } from "@/lib/net/ssrf";
+
+beforeAll(() => setHostLookup(async () => [{ address: "93.184.216.34" }]));
+afterAll(() => setHostLookup(null));
 
 const realFetch = globalThis.fetch;
 afterEach(() => {

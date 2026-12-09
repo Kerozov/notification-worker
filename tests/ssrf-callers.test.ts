@@ -22,6 +22,11 @@ mock.module("@/lib/db/supabase", () => ({
   }),
 }));
 
+mock.module("@/lib/auth/tenant", () => ({
+  resolveTenantFromRequest: async () => ({ id: "t1" }),
+  unauthorizedResponse: () => new Response("no", { status: 401 }),
+}));
+
 const { setHostLookup } = await import("@/lib/net/ssrf");
 const { notifyDeliveryEvents, saveTenantHook, validateHookUrl } = await import("@/lib/events/hook");
 const { loadZeptoAttachments, PermanentAttachmentError } = await import("@/lib/email/attachments");
@@ -112,5 +117,39 @@ describe("attachments resolve the host before every fetch", () => {
     const err = await loadZeptoAttachments([att]).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(PermanentAttachmentError);
+  });
+});
+
+describe("POST /api/v1/events/hook maps host errors", () => {
+  const call = async (hostLookup: Parameters<typeof setHostLookup>[0]) => {
+    setHostLookup(hostLookup);
+    const { POST } = await import("../app/api/v1/events/hook/route");
+    const req = new Request("https://x.test/api/v1/events/hook", {
+      method: "POST",
+      body: JSON.stringify({ url: "https://client.example/x", token: "a".repeat(32) }),
+    });
+    return POST(req as unknown as import("next/server").NextRequest);
+  };
+
+  test("private resolution is 400 with the public-host message", async () => {
+    const res = await call(async () => [{ address: "10.0.0.5" }]);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Hook URL must point to a public internet host" });
+  });
+
+  test("::/96 resolution is 400 too", async () => {
+    const res = await call(async () => [{ address: "::7f00:1" }]);
+    expect(res.status).toBe(400);
+  });
+
+  test("lookup failure is 400 with the unresolved message", async () => {
+    const res = await call(async () => { throw new Error("ENOTFOUND"); });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Hook URL host could not be resolved" });
+  });
+
+  test("a public host is saved", async () => {
+    const res = await call(async () => [{ address: "93.184.216.34" }]);
+    expect(res.status).toBe(200);
   });
 });

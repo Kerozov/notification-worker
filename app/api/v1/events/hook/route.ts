@@ -10,6 +10,7 @@ import {
   validateHookToken,
   validateHookUrl,
 } from "@/lib/events/hook";
+import { BlockedHostError, HostLookupError } from "@/lib/net/ssrf";
 
 /**
  * Where this client wants opens, clicks and bounces sent as they happen.
@@ -40,6 +41,12 @@ export async function POST(request: NextRequest) {
     await saveTenantHook(tenant.id, url, token);
     return Response.json({ ok: true, url });
   } catch (error) {
+    if (error instanceof BlockedHostError) {
+      return Response.json({ error: "Hook URL must point to a public internet host" }, { status: 400 });
+    }
+    if (error instanceof HostLookupError) {
+      return Response.json({ error: "Hook URL host could not be resolved" }, { status: 400 });
+    }
     console.error("hook save failed", error);
     return Response.json({ error: "Failed to save hook" }, { status: 500 });
   }

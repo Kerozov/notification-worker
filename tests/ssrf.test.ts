@@ -40,7 +40,7 @@ describe("isBlockedAddress", () => {
   });
 
   test("public IPv6 passes", () => {
-    for (const ip of ["2606:4700:4700::1111", "2001:db9::1", "fec0::1", "::2", "fb00::1"]) {
+    for (const ip of ["2606:4700:4700::1111", "2001:db9::1", "fec0::1", "fb00::1", "::ffff:8.8.8.8"]) {
       expect(isBlockedAddress(ip)).toBe(false);
     }
   });
@@ -53,6 +53,13 @@ describe("isBlockedAddress", () => {
     expect(isBlockedAddress("::ffff:192.168.0.1")).toBe(true);
     expect(isBlockedAddress("::ffff:8.8.8.8")).toBe(false);
     expect(isBlockedAddress("::ffff:808:808")).toBe(false);
+  });
+
+  test("IPv4-compatible ::/96 is blocked in every notation", () => {
+    for (const ip of ["::127.0.0.1", "::8.8.8.8", "::7f00:1", "::808:808", "0:0:0:0:0:0:a00:1", "::2", "[::10.0.0.1]"]) {
+      expect(isBlockedAddress(ip)).toBe(true);
+    }
+    expect(isBlockedAddress("::1:0:0")).toBe(false);
   });
 
   test("NAT64 checks the embedded IPv4", () => {

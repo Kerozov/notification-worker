@@ -8,6 +8,14 @@ export class BlockedHostError extends Error {
   }
 }
 
+/** The name could not be resolved (DNS failure): retryable, unlike BlockedHostError. */
+export class HostLookupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HostLookupError";
+  }
+}
+
 export type HostLookup = (
   host: string,
 ) => Promise<Array<{ address: string; family?: number }>>;
@@ -91,8 +99,8 @@ function blockedIPv4([a, b, c, d]: number[]): boolean {
 function blockedIPv6(g: number[]): boolean {
   const embedded = [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
   const firstFiveZero = g.slice(0, 5).every((x) => x === 0);
-  // :: and ::1
-  if (firstFiveZero && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+  // ::/96 (:: and ::1 included): deprecated IPv4-compatible range, RFC 4291 2.5.5.1
+  if (firstFiveZero && g[5] === 0) return true;
   // IPv4-mapped ::ffff:a.b.c.d
   if (firstFiveZero && g[5] === 0xffff) return blockedIPv4(embedded);
   // NAT64 64:ff9b::/96
@@ -118,7 +126,7 @@ export function isBlockedAddress(ip: string): boolean {
 /**
  * Throws unless the host is public: a literal blocked IP is refused, a name is
  * resolved and refused when the lookup fails or ANY address is blocked.
- * BlockedHostError = refused on purpose; a plain Error = the lookup failed.
+ * BlockedHostError = refused on purpose; HostLookupError = the lookup failed.
  */
 export async function assertPublicHost(hostname: string): Promise<void> {
   const host = hostname
@@ -134,9 +142,9 @@ export async function assertPublicHost(hostname: string): Promise<void> {
     addresses = await lookupImpl(host);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "lookup failed";
-    throw new Error(`Could not resolve ${host}: ${reason}`);
+    throw new HostLookupError(`Could not resolve ${host}: ${reason}`);
   }
-  if (addresses.length === 0) throw new Error(`Could not resolve ${host}: no addresses`);
+  if (addresses.length === 0) throw new HostLookupError(`Could not resolve ${host}: no addresses`);
   for (const { address } of addresses) {
     if (isBlockedAddress(address)) {
       throw new BlockedHostError(`Host ${host} resolves to a blocked address`);
