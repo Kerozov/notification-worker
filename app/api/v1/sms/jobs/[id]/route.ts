@@ -29,13 +29,16 @@ export async function GET(request: NextRequest, context: RouteContext) {
   const failedOnly = request.nextUrl.searchParams.get("failed") === "true";
 
   try {
-    const job = await getSmsJobForTenant(tenant.id, id);
+    const job = await getSmsJobForTenant(tenant.id, id, { narrow: true });
 
     if (!job) {
       return Response.json({ error: "Job not found" }, { status: 404 });
     }
 
-    const deliveries = await getSmsDeliveriesForJob(id, tenant.id);
+    const needsRows = includeRecipients || bouncedOnly || failedOnly;
+    const deliveries = await getSmsDeliveriesForJob(id, tenant.id, {
+      summaryOnly: !needsRows,
+    });
     const summary = summarizeSmsDeliveries(deliveries);
     const invalidPhones = deliveries
       .filter((d) => d.error?.includes(INVALID_PHONE_ERROR))
@@ -53,7 +56,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       failed: job.failed_count,
     };
 
-    if (includeRecipients || bouncedOnly || failedOnly) {
+    if (needsRows) {
       let rows = deliveries.map(formatSmsDeliveryRow);
 
       if (bouncedOnly) {

@@ -10,6 +10,8 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
+export const maxDuration = 300;
+
 export async function POST(request: NextRequest, context: RouteContext) {
   if (!verifyInternalBearer(request)) {
     return internalUnauthorizedResponse();

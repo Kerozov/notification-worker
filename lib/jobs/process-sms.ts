@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, asSmsJob, SmsJob, Tenant } from "@/lib/db/supabase";
 import { sendSmsBatch } from "@/lib/sms/send";
+import type { SmsDeliverySendResult } from "@/lib/sms/deliveries/store";
 import {
   recordInvalidSmsRecipients,
   recordSmsDeliveryResults,
@@ -9,6 +10,31 @@ import { cacheTenant, getCachedTenantById } from "@/lib/tenants/cache";
 
 /** Closer than this, the SMS goes now — no `sendAt` to Notifier. */
 const NOTIFIER_SCHEDULE_MIN_LEAD_MS = 60_000;
+
+const RECORD_ATTEMPTS = 3;
+const RECORD_BACKOFF_MS = 200;
+/** A job in "processing" this long without an update was killed mid-send. */
+const STALE_PROCESSING_MS = 10 * 60_000;
+const STALE_JOBS_LIMIT = 20;
+
+async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < RECORD_ATTEMPTS; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < RECORD_ATTEMPTS - 1) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, RECORD_BACKOFF_MS * 2 ** attempt),
+        );
+      }
+    }
+  }
+
+  throw lastError;
+}
 
 export type ProcessSmsJobResult = {
   jobId: string;
@@ -136,6 +162,17 @@ export async function createSmsJob(
       .single();
 
     if (insertError) {
+      if (insertError.code === "23505" && input.idempotencyKey) {
+        const existing = await findExistingSmsJobByIdempotencyKey(
+          input.tenantId,
+          input.idempotencyKey,
+        );
+
+        if (existing) {
+          return { job: existing, invalid };
+        }
+      }
+
       throw new Error(insertError.message);
     }
 
@@ -190,19 +227,31 @@ export async function createSmsJob(
           return { job: existing, invalid: [] };
         }
 
-        const { data: updated, error: updateError } = await supabase
-          .from("sms_jobs")
-          .update({
-            body: input.body,
-            recipients: valid,
-            sender: input.sender ?? null,
-            send_at: input.sendAt.toISOString(),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", existing.id)
-          .eq("status", "pending")
-          .select("*")
-          .maybeSingle();
+        const updateRow: Record<string, unknown> = {
+          body: input.body,
+          recipients: valid,
+          sender: input.sender ?? null,
+          send_at: input.sendAt.toISOString(),
+          shorten_links: input.shortenLinks !== false,
+          updated_at: new Date().toISOString(),
+        };
+        const updateExisting = (row: Record<string, unknown>) =>
+          supabase
+            .from("sms_jobs")
+            .update(row)
+            .eq("id", existing.id)
+            .eq("status", "pending")
+            .select("*")
+            .maybeSingle();
+
+        let { data: updated, error: updateError } =
+          await updateExisting(updateRow);
+
+        if (isMissingShortenColumn(updateError)) {
+          delete updateRow.shorten_links;
+          ({ data: updated, error: updateError } =
+            await updateExisting(updateRow));
+        }
 
         if (updateError) {
           throw new Error(updateError.message);
@@ -337,8 +386,34 @@ export async function processClaimedSmsJob(
     };
   }
 
+  // What the provider accepted so far, counted per chunk as it is recorded.
+  const progress = { sent: 0, failed: 0 };
+  // Results that could not be written to sms_deliveries.
+  let unrecorded: SmsDeliverySendResult[] = [];
+
+  const record = async (deliveries: SmsDeliverySendResult[]) => {
+    for (const delivery of deliveries) {
+      if (delivery.error) {
+        progress.failed += 1;
+      } else {
+        progress.sent += 1;
+      }
+    }
+
+    try {
+      await withRetry(() =>
+        recordSmsDeliveryResults(job.id, job.tenant_id, deliveries),
+      );
+    } catch (error) {
+      console.error(`SMS job ${job.id}: recording deliveries failed`, error);
+      unrecorded.push(...deliveries);
+    }
+  };
+
+  let result: Awaited<ReturnType<typeof sendSmsBatch>>;
+
   try {
-    const result = await sendSmsBatch({
+    result = await sendSmsBatch({
       apiKey: notifierApiKey,
       body: job.body,
       recipients: job.recipients,
@@ -350,69 +425,185 @@ export async function processClaimedSmsJob(
       jobId: job.id,
       // A future send time is Notifier's to keep: it holds and sends the SMS.
       sendAt: notifierSendAt(job.send_at),
+      onDeliveries: record,
     });
-
-    await recordSmsDeliveryResults(job.id, job.tenant_id, result.deliveries);
-
-    const priorInvalid =
-      job.failed_count > 0 && job.error?.includes("Invalid phone")
-        ? job.failed_count
-        : 0;
-    const sendFailed = result.failed;
-    const totalFailed = priorInvalid + sendFailed;
-    const dbStatus = result.sent === 0 ? "failed" : "sent";
-    const status =
-      result.sent === 0 ? "failed" : totalFailed > 0 ? "partial" : "sent";
-    const sendErrors =
-      result.errors.length > 0 ? result.errors.join("; ") : null;
-    const invalidNote =
-      priorInvalid > 0 && job.error?.includes("Invalid phone")
-        ? job.error
-        : null;
-    const errorMessage =
-      [invalidNote, sendErrors].filter(Boolean).join(" | ") || null;
-
-    await supabase
-      .from("sms_jobs")
-      .update({
-        status: dbStatus,
-        sent_count: result.sent,
-        failed_count: totalFailed,
-        error: errorMessage,
-        sent_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
-
-    return {
-      jobId: job.id,
-      status,
-      sent: result.sent,
-      failed: totalFailed,
-      ...(errorMessage ? { errors: [errorMessage] } : {}),
-    };
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unknown SMS send error";
 
-    await supabase
-      .from("sms_jobs")
-      .update({
-        status: "failed",
-        failed_count: job.failed_count + job.recipients.length,
-        error: message,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
+    // Chunks the provider already accepted stay sent: never count them failed.
+    const accepted = progress.sent > 0;
+    const failedCount = accepted
+      ? job.failed_count + progress.failed
+      : job.failed_count + job.recipients.length;
+
+    await finishJob(job.id, {
+      status: accepted ? "sent" : "failed",
+      ...(accepted ? { sent_count: progress.sent } : {}),
+      failed_count: failedCount,
+      error: message,
+    });
 
     return {
       jobId: job.id,
-      status: "failed",
-      sent: 0,
-      failed: job.failed_count + job.recipients.length,
+      status: accepted ? "partial" : "failed",
+      sent: accepted ? progress.sent : 0,
+      failed: failedCount,
       errors: [message],
     };
   }
+
+  // One more go at what the per-chunk writes missed.
+  let notFullyRecorded = false;
+  if (unrecorded.length > 0) {
+    try {
+      await withRetry(() =>
+        recordSmsDeliveryResults(job.id, job.tenant_id, unrecorded),
+      );
+      unrecorded = [];
+    } catch (error) {
+      console.error(`SMS job ${job.id}: recording deliveries failed`, error);
+      notFullyRecorded = true;
+    }
+  }
+
+  const priorInvalid =
+    job.failed_count > 0 && job.error?.includes("Invalid phone")
+      ? job.failed_count
+      : 0;
+  const sendFailed = result.failed;
+  const totalFailed = priorInvalid + sendFailed;
+  const dbStatus = result.sent === 0 ? "failed" : "sent";
+  const status =
+    result.sent === 0 ? "failed" : totalFailed > 0 ? "partial" : "sent";
+  const sendErrors =
+    result.errors.length > 0 ? result.errors.join("; ") : null;
+  const invalidNote =
+    priorInvalid > 0 && job.error?.includes("Invalid phone")
+      ? job.error
+      : null;
+  const recordNote = notFullyRecorded
+    ? `Results were not fully recorded in sms_deliveries (provider accepted ${result.sent}, failed ${result.failed}); do not re-send`
+    : null;
+  const errorMessage =
+    [invalidNote, sendErrors, recordNote].filter(Boolean).join(" | ") || null;
+
+  await finishJob(job.id, {
+    status: dbStatus,
+    sent_count: result.sent,
+    failed_count: totalFailed,
+    error: errorMessage,
+    sent_at: new Date().toISOString(),
+  });
+
+  return {
+    jobId: job.id,
+    status,
+    sent: result.sent,
+    failed: totalFailed,
+    ...(errorMessage ? { errors: [errorMessage] } : {}),
+  };
+}
+
+/** The last write of a job. Retried; if it still fails the caller sees it. */
+async function finishJob(
+  jobId: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  const supabase = getSupabaseAdmin();
+
+  await withRetry(async () => {
+    const { error } = await supabase
+      .from("sms_jobs")
+      .update({ ...fields, updated_at: new Date().toISOString() })
+      .eq("id", jobId);
+
+    if (error) {
+      throw new Error(`Failed to finish SMS job ${jobId}: ${error.message}`);
+    }
+  });
+}
+
+/**
+ * Jobs killed mid-send stay "processing". Mark them failed with the counts of
+ * the deliveries that were recorded. Never re-sends: a recipient without a
+ * recorded delivery may or may not have been sent, and an SMS costs money.
+ */
+export async function failStaleSmsJobs(
+  options: { limit?: number; staleMs?: number; jobId?: string; now?: number } = {},
+): Promise<{ failed: number; jobIds: string[] }> {
+  const supabase = getSupabaseAdmin();
+  const cutoff = new Date(
+    (options.now ?? Date.now()) - (options.staleMs ?? STALE_PROCESSING_MS),
+  ).toISOString();
+
+  let query = supabase
+    .from("sms_jobs")
+    .select("id")
+    .eq("status", "processing")
+    .lt("updated_at", cutoff);
+
+  if (options.jobId) {
+    query = query.eq("id", options.jobId);
+  }
+
+  const { data, error } = await query
+    .order("updated_at", { ascending: true })
+    .limit(Math.min(options.limit ?? STALE_JOBS_LIMIT, STALE_JOBS_LIMIT));
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const jobIds: string[] = [];
+
+  for (const row of data ?? []) {
+    const id = (row as { id: string }).id;
+
+    const countDeliveries = async (failed: boolean) => {
+      let count = supabase
+        .from("sms_deliveries")
+        .select("id", { count: "exact", head: true })
+        .eq("job_id", id);
+      count = failed
+        ? count.eq("status", "failed")
+        : count.not("status", "in", "(failed,bounced,pending)");
+      const { count: n, error: countError } = await count;
+      if (countError) {
+        throw new Error(countError.message);
+      }
+      return n ?? 0;
+    };
+
+    const sent = await countDeliveries(false);
+    const failed = await countDeliveries(true);
+
+    const { data: updated, error: updateError } = await supabase
+      .from("sms_jobs")
+      .update({
+        status: "failed",
+        sent_count: sent,
+        failed_count: failed,
+        error:
+          "The send was interrupted (the worker stopped mid-batch). Only recipients with recorded deliveries were sent; the rest were not re-sent.",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("status", "processing")
+      .lt("updated_at", cutoff)
+      .select("id")
+      .maybeSingle();
+
+    if (updateError) {
+      throw new Error(updateError.message);
+    }
+
+    if (updated) {
+      jobIds.push(id);
+    }
+  }
+
+  return { failed: jobIds.length, jobIds };
 }
 
 export async function processSmsJobById(
@@ -421,6 +612,13 @@ export async function processSmsJobById(
   const claimed = await claimSmsJob(jobId);
 
   if (!claimed) {
+    // A job that was killed mid-send is never retried, only closed.
+    try {
+      await failStaleSmsJobs({ jobId });
+    } catch (error) {
+      console.error(`SMS job ${jobId}: stale check failed`, error);
+    }
+
     return null;
   }
 

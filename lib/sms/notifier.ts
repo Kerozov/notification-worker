@@ -16,6 +16,7 @@ export const NOTIFIER_LINKS_URL = `${NOTIFIER_BASE_URL}/api/v1/links`;
 export const NOTIFIER_MESSAGES_URL = `${NOTIFIER_BASE_URL}/api/v1/messages`;
 
 const MAX_RETRIES = 3;
+const REQUEST_TIMEOUT_MS = 20_000;
 const RETRY_BASE_MS = 500;
 const DEFAULT_SEND_CONCURRENCY = 5;
 
@@ -31,7 +32,8 @@ export type NotifierLinkResponse = {
 };
 
 export type NotifierMessageResponse = {
-  id: string;
+  /** null: Notifier accepted the SMS (2xx) but returned no id. */
+  id: string | null;
   to: string;
   status: "Pending" | "Delivered" | "Failed";
   scheduledAt: string | null;
@@ -177,12 +179,15 @@ async function notifierFetch(
   url: string,
   apiKey: string,
   init: RequestInit,
+  // Only idempotent calls may be repeated: a second POST /messages is a second SMS.
+  retry = true,
 ): Promise<Response> {
   let lastResponse: Response | null = null;
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     const response = await fetch(url, {
       ...init,
+      signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: {
         ...authHeaders(apiKey),
         ...(init.headers ?? {}),
@@ -191,7 +196,7 @@ async function notifierFetch(
 
     lastResponse = response;
 
-    if (!isRetryableStatus(response.status) || attempt === MAX_RETRIES - 1) {
+    if (!retry || !isRetryableStatus(response.status) || attempt === MAX_RETRIES - 1) {
       return response;
     }
 
@@ -253,11 +258,12 @@ export async function shortenUrlsInContent(
     }
   }
 
+  // By match position, last to first: one URL may be a prefix of another.
   let next = content;
-  for (const originalUrl of urls) {
-    const shortUrl = cache.get(originalUrl);
+  for (const { url, index } of findSmsUrls(content).reverse()) {
+    const shortUrl = cache.get(url);
     if (shortUrl) {
-      next = next.split(originalUrl).join(shortUrl);
+      next = next.slice(0, index) + shortUrl + next.slice(index + url.length);
     }
   }
 
@@ -271,7 +277,7 @@ export async function prepareNotifierMessageContent(
   linkCache: Map<string, string> = new Map(),
 ): Promise<string> {
   // The same cleanup the platform counted with — what was counted is sent.
-  const cleaned = cleanSmsLinksInText(content).text;
+  const cleaned = cleanSmsLinksInText(content.trim()).text;
   const prepared = shortenLinks
     ? await shortenUrlsInContent(apiKey, cleaned, linkCache)
     : cleaned;
@@ -281,7 +287,8 @@ export async function prepareNotifierMessageContent(
     throw new Error(validationError);
   }
 
-  return prepared;
+  // Exactly what was validated and counted.
+  return prepared.trim();
 }
 
 function asMessageRow(
@@ -402,10 +409,20 @@ export async function sendNotifierMessage(
     payload.sendAt = sendAt;
   }
 
-  const response = await notifierFetch(NOTIFIER_MESSAGES_URL, apiKey, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  try {
+    response = await notifierFetch(
+      NOTIFIER_MESSAGES_URL,
+      apiKey,
+      { method: "POST", body: JSON.stringify(payload) },
+      false,
+    );
+  } catch {
+    // Timeout or dropped connection: Notifier may have queued it. Never retried.
+    throw new Error(
+      "Notifier did not answer (timeout or connection dropped): delivery unknown, not retried",
+    );
+  }
 
   let body: unknown = null;
   try {
@@ -428,12 +445,20 @@ export async function sendNotifierMessage(
     throw new Error(formatNotifierError(body, response.status));
   }
 
-  const [row] = parseNotifierMessageResponse(body, [phone], sendAt);
-  if (!row) {
-    throw new Error("Notifier message response missing id");
+  // 2xx means queued, even when the body is empty, not JSON or has no id.
+  try {
+    const [row] = parseNotifierMessageResponse(body, [phone], sendAt);
+    if (row) {
+      return row;
+    }
+  } catch {
+    // fall through to the id-less result
   }
 
-  return row;
+  console.warn(
+    `Notifier accepted the SMS to ${phone} (HTTP ${response.status}) without a usable message id`,
+  );
+  return { id: null, to: phone, status: "Pending", scheduledAt: sendAt ?? null };
 }
 
 /**

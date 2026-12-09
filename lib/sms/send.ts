@@ -6,6 +6,7 @@ import {
 import { normalizePhoneNumbers } from "@/lib/validation/sms-job";
 
 const INVALID_PHONE_ERROR = "Invalid phone number (not sent)";
+const SEND_CHUNK_SIZE = 50;
 
 export type SendSmsBatchInput = {
   apiKey: string;
@@ -16,6 +17,11 @@ export type SendSmsBatchInput = {
   campaign?: string | null;
   jobId: string;
   sendAt?: string | null;
+  /**
+   * Called with each chunk's results as soon as the chunk is done, so a crash
+   * mid-batch leaves a record of what was sent. Must not throw.
+   */
+  onDeliveries?: (deliveries: SmsDeliverySendResult[]) => Promise<void>;
 };
 
 export type SendSmsBatchResult = {
@@ -54,6 +60,7 @@ export async function sendSmsBatch(
   );
 
   if (recipients.length === 0) {
+    await input.onDeliveries?.(invalidDeliveries);
     return {
       sent: 0,
       failed: invalidDeliveries.length,
@@ -76,6 +83,11 @@ export async function sendSmsBatch(
     const message =
       error instanceof Error ? error.message : "Failed to prepare SMS content";
 
+    await input.onDeliveries?.([
+      ...recipients.map((recipient) => ({ recipient, error: message })),
+      ...invalidDeliveries,
+    ]);
+
     return {
       sent: 0,
       failed: recipients.length + invalidDeliveries.length,
@@ -90,24 +102,33 @@ export async function sendSmsBatch(
     };
   }
 
-  const outcomes = await sendNotifierMessages(
-    apiKey,
-    recipients,
-    preparedContent,
-    input.sendAt ?? null,
-  );
+  const deliveries: SmsDeliverySendResult[] = [];
 
-  const deliveries: SmsDeliverySendResult[] = outcomes.map((outcome) =>
-    outcome.message
-      ? {
-          recipient: outcome.phone,
-          providerMessageId: outcome.message.id,
-        }
-      : {
-          recipient: outcome.phone,
-          error: outcome.error ?? "Notifier request failed",
-        },
-  );
+  for (let i = 0; i < recipients.length; i += SEND_CHUNK_SIZE) {
+    const outcomes = await sendNotifierMessages(
+      apiKey,
+      recipients.slice(i, i + SEND_CHUNK_SIZE),
+      preparedContent,
+      input.sendAt ?? null,
+    );
+
+    const chunk: SmsDeliverySendResult[] = outcomes.map((outcome) =>
+      outcome.message
+        ? {
+            recipient: outcome.phone,
+            providerMessageId: outcome.message.id ?? undefined,
+          }
+        : {
+            recipient: outcome.phone,
+            error: outcome.error ?? "Notifier request failed",
+          },
+    );
+
+    deliveries.push(...chunk);
+    await input.onDeliveries?.(chunk);
+  }
+
+  await input.onDeliveries?.(invalidDeliveries);
 
   const sent = deliveries.filter((delivery) => !delivery.error).length;
   const errors = dedupeErrors([

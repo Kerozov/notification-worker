@@ -25,12 +25,18 @@ export function normalizePhoneToE164(raw: string): string | null {
     return null;
   }
 
-  const compact = trimmed.replace(/[\s()-]/g, "");
+  // "(0)" is a trunk marker; a leading "00" is the international prefix.
+  let compact = trimmed.replace(/\(0\)/g, "").replace(/[\s()-]/g, "");
+  if (compact.startsWith("00")) {
+    compact = `+${compact.slice(2)}`;
+  }
+  // Trunk 0 right after the country code: +3590888… -> +359888…
+  compact = compact.replace(/^(\+?359)0(?=\d{9}$)/, "$1");
   if (E164_REGEX.test(compact)) {
     return compact;
   }
 
-  const digits = trimmed.replace(/\D/g, "");
+  const digits = compact.replace(/\D/g, "");
 
   if (digits.startsWith("359") && digits.length >= 11) {
     const candidate = `+${digits}`;

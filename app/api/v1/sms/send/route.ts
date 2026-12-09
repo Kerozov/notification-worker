@@ -13,6 +13,8 @@ import {
 } from "@/lib/jobs/process-sms";
 import { sendSmsBodySchema } from "@/lib/validation/sms-job";
 
+export const maxDuration = 300;
+
 export async function POST(request: NextRequest) {
   const resolved = await resolveSmsTenant(request);
 

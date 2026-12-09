@@ -105,12 +105,16 @@ export async function recordSmsDeliveryResults(
 export async function getSmsDeliveriesForJob(
   jobId: string,
   tenantId: string,
+  options: { summaryOnly?: boolean } = {},
 ): Promise<SmsDelivery[]> {
   const supabase = getSupabaseAdmin();
 
   const { data, error } = await supabase
     .from("sms_deliveries")
-    .select("*")
+    // summaryOnly: the columns summarizeSmsDeliveries and the invalid list read.
+    .select(
+      options.summaryOnly ? "recipient,status,error,delivered_at" : "*",
+    )
     .eq("job_id", jobId)
     .eq("tenant_id", tenantId)
     .order("recipient", { ascending: true });
@@ -119,7 +123,9 @@ export async function getSmsDeliveriesForJob(
     throw new Error(error.message);
   }
 
-  return (data ?? []).map(asDelivery);
+  return (data ?? []).map((row) =>
+    asDelivery(row as unknown as Record<string, unknown>),
+  );
 }
 
 export function summarizeSmsDeliveries(deliveries: SmsDelivery[]) {
