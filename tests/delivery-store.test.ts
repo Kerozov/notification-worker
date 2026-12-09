@@ -70,7 +70,6 @@ beforeEach(() => {
   calls = [];
 });
 
-const stepNames = (index: number) => calls[index].steps.map(([name]) => name);
 
 describe("markDeliveryOpened / Clicked", () => {
   test("a replayed open is no change and writes nothing", async () => {

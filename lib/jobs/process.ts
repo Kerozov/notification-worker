@@ -98,6 +98,16 @@ export async function updateJobIfProcessing(
   return (data?.length ?? 0) > 0;
 }
 
+/** Stopped step: only recount the campaign; never start or create pockets. */
+export async function refreshParentAfterStop(parentId: string | null | undefined): Promise<void> {
+  if (!parentId) return;
+  try {
+    await refreshCampaignParent(parentId, false);
+  } catch (error) {
+    console.error("refreshCampaignParent:", error);
+  }
+}
+
 /**
  * Keeps a running step from looking stale: touches the job at most every
  * `intervalMs`. Resolves false only when the job is no longer "processing"
@@ -685,14 +695,22 @@ export async function processClaimedJob(
   }
 
   async function failClaimed(errorMessage: string): Promise<ProcessJobResult> {
-    await supabase
-      .from("email_jobs")
-      .update({
-        status: "failed",
-        error: errorMessage,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
+    const failedNow = await updateJobIfProcessing(supabase, job.id, {
+      status: "failed",
+      error: errorMessage,
+      updated_at: new Date().toISOString(),
+    });
+
+    if (!failedNow) {
+      const latest = await getJobById(job.id);
+      await refreshParentAfterStop(job.parent_id);
+      return {
+        jobId: job.id,
+        status: latest?.status ?? "canceled",
+        sent: 0,
+        failed: 0,
+      };
+    }
 
     await touchParent();
     return {
@@ -806,6 +824,7 @@ export async function processClaimedJob(
     // ours to write, and no next step is scheduled.
     if (result.stopped) {
       console.error(`job ${job.id} is no longer processing, step stopped`);
+      await refreshParentAfterStop(job.parent_id);
       const latest = await getJobById(job.id);
       return {
         jobId: job.id,
@@ -900,6 +919,7 @@ export async function processClaimedJob(
 
     if (!finalUpdated) {
       console.error(`job ${job.id} is no longer processing, final update skipped`);
+      await refreshParentAfterStop(job.parent_id);
       const latest = await getJobById(job.id);
       return {
         jobId: job.id,
@@ -980,6 +1000,7 @@ export async function processClaimedJob(
 
     if (!errorUpdated) {
       console.error(`job ${job.id} is no longer processing, error update skipped`);
+      await refreshParentAfterStop(job.parent_id);
       return {
         jobId: job.id,
         status: "canceled",

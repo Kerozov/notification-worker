@@ -88,7 +88,6 @@ export async function sendScheduledEmailJob(formData: FormData): Promise<void> {
   await requireAdmin();
 
   const jobId = String(formData.get("jobId") ?? "");
-  const channel = String(formData.get("channel") ?? "all");
 
   if (!jobId) {
     adminRedirectFromForm(formData, { error: "missing-job" });
@@ -144,7 +143,6 @@ export async function sendScheduledSmsJob(formData: FormData): Promise<void> {
   await requireAdmin();
 
   const jobId = String(formData.get("jobId") ?? "");
-  const channel = String(formData.get("channel") ?? "all");
 
   if (!jobId) {
     adminRedirectFromForm(formData, { error: "missing-job" });
@@ -184,7 +182,6 @@ export async function cancelScheduledEmailJob(formData: FormData): Promise<void>
   await requireAdmin();
 
   const jobId = String(formData.get("jobId") ?? "");
-  const channel = String(formData.get("channel") ?? "all");
 
   if (!jobId) {
     adminRedirectFromForm(formData, { error: "missing-job" });
@@ -277,7 +274,6 @@ export async function cancelScheduledSmsJob(formData: FormData): Promise<void> {
   await requireAdmin();
 
   const jobId = String(formData.get("jobId") ?? "");
-  const channel = String(formData.get("channel") ?? "all");
 
   if (!jobId) {
     adminRedirectFromForm(formData, { error: "missing-job" });
