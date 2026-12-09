@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { Tenant } from "@/lib/db/supabase";
 
 const tenant = (slug: string, extra: Partial<Tenant> = {}): Tenant => ({
@@ -14,6 +14,8 @@ const tenant = (slug: string, extra: Partial<Tenant> = {}): Tenant => ({
   ...extra,
 });
 
+const origAuth = { ...(await import("@/lib/auth/tenant")) };
+const origStore = { ...(await import("@/lib/tenants/store")) };
 let caller: Tenant | null = null;
 const bySlug = new Map<string, Tenant>();
 
@@ -27,6 +29,11 @@ mock.module("@/lib/tenants/store", () => ({
   getTenantBySlug: async (slug: string) => bySlug.get(slug) ?? null,
   normalizeTenantSlug: (raw: string) => raw.trim().toLowerCase(),
 }));
+
+afterAll(() => {
+  mock.module("@/lib/auth/tenant", () => origAuth);
+  mock.module("@/lib/tenants/store", () => origStore);
+});
 
 const { resolveSmsTenant } = await import("@/lib/auth/sms-tenant");
 

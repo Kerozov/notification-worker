@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * Campaign orchestration against a tiny in-memory Supabase: cancel with a
@@ -123,6 +123,7 @@ function builder(table: string) {
 
 const real = await import("@/lib/db/supabase");
 // Module mocks outlive the file: outside these tests the real client is used.
+const origSupabase = { ...real };
 const realClient = real.getSupabaseAdmin;
 let fake = false;
 mock.module("@/lib/db/supabase", () => ({
@@ -132,6 +133,9 @@ mock.module("@/lib/db/supabase", () => ({
 }));
 afterEach(() => {
   fake = false;
+});
+afterAll(() => {
+  mock.module("@/lib/db/supabase", () => origSupabase);
 });
 
 const campaign = await import("@/lib/jobs/campaign");

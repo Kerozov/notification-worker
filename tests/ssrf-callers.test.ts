@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 
 const updates: Array<Record<string, unknown>> = [];
+const origSupabase = { ...(await import("@/lib/db/supabase")) };
+const origTenant = { ...(await import("@/lib/auth/tenant")) };
 mock.module("@/lib/db/supabase", () => ({
   getSupabaseAdmin: () => ({
     from: (table: string) => ({
@@ -32,6 +34,10 @@ const { notifyDeliveryEvents, saveTenantHook, validateHookUrl } = await import("
 const { loadZeptoAttachments, PermanentAttachmentError } = await import("@/lib/email/attachments");
 
 const realFetch = globalThis.fetch;
+afterAll(() => {
+  mock.module("@/lib/db/supabase", () => origSupabase);
+  mock.module("@/lib/auth/tenant", () => origTenant);
+});
 afterEach(() => {
   globalThis.fetch = realFetch;
   setHostLookup(null);
