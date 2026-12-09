@@ -110,8 +110,11 @@ export async function refreshParentAfterStop(parentId: string | null | undefined
 
 /**
  * Keeps a running step from looking stale: touches the job at most every
- * `intervalMs`. Resolves false only when the job is no longer "processing"
- * (canceled or released), so the step must stop. A failed touch is not fatal.
+ * `intervalMs`. Between touches every call still does a cheap read-only check
+ * that the job is "processing", so a cancel stops the send at the next chunk
+ * instead of up to `intervalMs` later. Resolves false only when the job is no
+ * longer "processing" (canceled or released), so the step must stop. A failed
+ * touch or check is not fatal.
  */
 export function createHeartbeat(
   supabase: ReturnType<typeof getSupabaseAdmin>,
@@ -122,7 +125,21 @@ export function createHeartbeat(
   let lastTouch = now();
 
   return async () => {
-    if (now() - lastTouch < intervalMs) return true;
+    if (now() - lastTouch < intervalMs) {
+      try {
+        const { data, error } = await supabase
+          .from("email_jobs")
+          .select("id")
+          .eq("id", jobId)
+          .eq("status", "processing")
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return Boolean(data);
+      } catch (error) {
+        console.error("heartbeat check failed:", error);
+        return true;
+      }
+    }
     lastTouch = now();
     try {
       return await updateJobIfProcessing(supabase, jobId, {
@@ -744,6 +761,44 @@ export async function processClaimedJob(
 
   const heartbeat = createHeartbeat(supabase, job.id);
 
+  // Same failed-total rule on every path. Invalid addresses have their own rows
+  // (summary.invalid). job.failed_count is only a stand-in for jobs without
+  // such rows; after an earlier paced step it also holds that step's failures,
+  // so it must not win then.
+  function failedTotals(summary: ReturnType<typeof summarizeDeliveries>) {
+    const priorInvalid =
+      summary.invalid > 0
+        ? summary.invalid
+        : job.failed_count > 0 &&
+            job.sent_count === 0 &&
+            job.error?.includes("Invalid addresses")
+          ? job.failed_count
+          : 0;
+    const sendFailed = summary.failed + summary.bounced;
+    return {
+      priorInvalid,
+      totalFailed: Math.max(priorInvalid, summary.invalid) + sendFailed,
+    };
+  }
+
+  // The step stopped early: write only this pocket's counts (never the status,
+  // the job is no longer ours) so the parent, which sums its children, is right.
+  async function writeStopCounts(sent: number, failed: number): Promise<void> {
+    try {
+      const { error } = await supabase
+        .from("email_jobs")
+        .update({
+          sent_count: sent,
+          failed_count: failed,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", job.id);
+      if (error) throw new Error(error.message);
+    } catch (error) {
+      console.error(`job ${job.id}: counts on stop not written:`, error);
+    }
+  }
+
   try {
     const queue = await getSendQueue(job.id, job.tenant_id, job.recipients);
     let recipients = queue.due;
@@ -770,16 +825,24 @@ export async function processClaimedJob(
       const deliveries = await getDeliveriesForJob(job.id, job.tenant_id);
       const summary = summarizeDeliveries(deliveries);
       const dbStatus = summary.sent === 0 ? "failed" : "sent";
-      await supabase
-        .from("email_jobs")
-        .update({
-          status: dbStatus,
-          sent_count: summary.sent,
-          failed_count: summary.failed + summary.bounced + summary.invalid,
-          sent_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", job.id);
+      const closed = await updateJobIfProcessing(supabase, job.id, {
+        status: dbStatus,
+        sent_count: summary.sent,
+        failed_count: summary.failed + summary.bounced + summary.invalid,
+        sent_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+      if (!closed) {
+        console.error(`job ${job.id} is no longer processing, close skipped`);
+        await refreshParentAfterStop(job.parent_id);
+        const latest = await getJobById(job.id);
+        return {
+          jobId: job.id,
+          status: latest?.status ?? "canceled",
+          sent: summary.sent,
+          failed: summary.failed + summary.bounced + summary.invalid,
+        };
+      }
 
       await touchParent();
       return {
@@ -824,6 +887,14 @@ export async function processClaimedJob(
     // ours to write, and no next step is scheduled.
     if (result.stopped) {
       console.error(`job ${job.id} is no longer processing, step stopped`);
+      try {
+        const stoppedSummary = summarizeDeliveries(
+          await getDeliveriesForJob(job.id, job.tenant_id),
+        );
+        await writeStopCounts(stoppedSummary.sent, failedTotals(stoppedSummary).totalFailed);
+      } catch (error) {
+        console.error(`job ${job.id}: counts on stop not computed:`, error);
+      }
       await refreshParentAfterStop(job.parent_id);
       const latest = await getJobById(job.id);
       return {
@@ -837,7 +908,9 @@ export async function processClaimedJob(
     // Past the step deadline: the rest never got a request. Without rows they
     // would be forgotten, so they get pending rows (existing rows stay as they are).
     if (result.unsent.length > 0 && !canHoldBack) {
-      await insertPendingDeliveries(job.id, job.tenant_id, result.unsent);
+      await retryWithBackoff(() =>
+        insertPendingDeliveries(job.id, job.tenant_id, result.unsent),
+      );
     }
 
     let deliveries = await getDeliveriesForJob(job.id, job.tenant_id);
@@ -869,16 +942,7 @@ export async function processClaimedJob(
     // Invalid addresses have their own rows (summary.invalid). job.failed_count
     // is only a stand-in for jobs without such rows; after an earlier paced
     // step it also holds that step's failures, so it must not win then.
-    const priorInvalid =
-      summary.invalid > 0
-        ? summary.invalid
-        : job.failed_count > 0 &&
-            job.sent_count === 0 &&
-            job.error?.includes("Invalid addresses")
-          ? job.failed_count
-          : 0;
-    const sendFailed = summary.failed + summary.bounced;
-    const totalFailed = Math.max(priorInvalid, summary.invalid) + sendFailed;
+    const { priorInvalid, totalFailed } = failedTotals(summary);
     // Pending again (not "processing") so the scheduled next step can claim it.
     const dbStatus =
       remaining > 0
@@ -919,6 +983,7 @@ export async function processClaimedJob(
 
     if (!finalUpdated) {
       console.error(`job ${job.id} is no longer processing, final update skipped`);
+      await writeStopCounts(summary.sent, totalFailed);
       await refreshParentAfterStop(job.parent_id);
       const latest = await getJobById(job.id);
       return {
@@ -1000,6 +1065,7 @@ export async function processClaimedJob(
 
     if (!errorUpdated) {
       console.error(`job ${job.id} is no longer processing, error update skipped`);
+      await writeStopCounts(summary.sent, totalFailed);
       await refreshParentAfterStop(job.parent_id);
       return {
         jobId: job.id,
@@ -1201,9 +1267,9 @@ const DRAIN_STEP_LIMIT_MS = 240_000;
  */
 export async function processPendingJobs(
   limit = 20,
-  options: { windowMs?: number | null; budgetMs?: number } = {},
+  options: { windowMs?: number | null; budgetMs?: number; startedAt?: number } = {},
 ): Promise<{ processed: number; skipped: number; results: ProcessJobResult[] }> {
-  const startedAt = Date.now();
+  const startedAt = options.startedAt ?? Date.now();
   const budgetMs = options.budgetMs ?? DRAIN_BUDGET_MS;
   const jobIds = await findDrainJobs({
     limit,

@@ -95,12 +95,12 @@ describe("the run booked for the old time cannot send", () => {
     expect(rescheduleRunKey("job-1", at)).not.toBe(rescheduleRunKey("job-1", new Date("2026-11-15T13:31:00.000Z")));
   });
 
-  test("the guarded job move comes first, then the address rows, then the run", () => {
+  test("the address rows move first, then the guarded job move, then the run", () => {
     const source = readFileSync("lib/jobs/reschedule.ts", "utf8");
     const body = source.slice(source.indexOf("export async function reschedulePendingJob("));
-    expect(body.indexOf("moveJob(")).toBeGreaterThan(-1);
-    expect(body.indexOf("moveJob(")).toBeLessThan(body.indexOf("moveDeliveries("));
-    expect(body.indexOf("moveDeliveries(")).toBeLessThan(body.indexOf("bookRun("));
+    expect(body.indexOf("moveDeliveries(")).toBeGreaterThan(-1);
+    expect(body.indexOf("moveDeliveries(")).toBeLessThan(body.indexOf("moveJob("));
+    expect(body.indexOf("moveJob(")).toBeLessThan(body.indexOf("bookRun("));
   });
 
   test("the route exists next to /jobs/update", () => {

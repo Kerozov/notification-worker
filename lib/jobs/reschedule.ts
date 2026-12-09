@@ -14,7 +14,7 @@ import { contentUpdateRefusal } from "@/lib/jobs/update-content";
  * The time lives in two places and both move:
  *
  * - **the pending address rows** (`email_deliveries.next_attempt_at`). Moved
- *   right after the job row (whose guard decides whether it may move at all): the Trigger.dev run booked for the old time cannot be taken back, so
+ *   first: the Trigger.dev run booked for the old time cannot be taken back, so
  *   when it wakes it must find nothing due. A claimed job with nothing due and
  *   a later address books its next step for that address and goes back to
  *   `pending` (`processClaimedJob` → `nextStepFor`). That is the whole trick —
@@ -129,8 +129,9 @@ export async function reschedulePendingJob(
     const refusal = rescheduleRefusal(jobId, job);
     if (refusal || !job) return refusal ?? { jobId, outcome: "not_found" };
 
-    // The job first, with its guard: when it started in between, its addresses
-    // keep their time (moving them first would hold them with no run booked).
+    // Addresses first: a run already booked for the old time cannot be
+    // cancelled and must find nothing due (sending early is the worse failure).
+    await moveDeliveries(job, sendAt);
     if (!(await moveJob(job, sendAt))) {
       // It started between the read and the write: it keeps its own time.
       return rescheduleRefusal(jobId, await getJobForTenant(tenantId, jobId)) ?? {
@@ -139,7 +140,6 @@ export async function reschedulePendingJob(
         error: "Job changed while moving",
       };
     }
-    await moveDeliveries(job, sendAt);
     await bookRun(jobId, sendAt);
     return { jobId, outcome: "moved", sendAt: sendAt.toISOString() };
   } catch (error) {
