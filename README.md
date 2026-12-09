@@ -123,6 +123,8 @@ Authorization: Bearer <tenant-api-key>
 Content-Type: application/json
 ```
 
+A malformed job id returns `404` "Job not found" (`GET`/`DELETE /api/v1/jobs/{id}`, recipients remove/replace); bulk cancel ignores malformed ids. A `500` carries a generic message only; the details go to the server log.
+
 - `recipients` — array of addresses, max 50,000. The worker stores the full list on a **campaign** job (the admin view), then splits it into send jobs of 250. Do not fan out one job per person. Automations stay one job per person.
 - `merge` — optional map of email → `{ key: value }` used as ZeptoMail merge fields (`{{name}}`, `{{unsubscribe_url}}`, …)
   - `merge["<email>"].unsubscribe_url` (https) is also the one way to give the worker a recipient's unsubscribe link for the
@@ -214,7 +216,7 @@ Returns `notOpenedEmails: ["a@b.com", ...]` plus the `tracking` summary.
 
 ### Cancel pending job
 
-Cancel a pending send job, or a campaign (remaining pending pockets stop; already-sent mail is left alone).
+Cancel a pending send job, or a campaign. Cancelling a campaign sets it to `canceled` at once, so no new send jobs (pockets) are created for it, and it also cancels pockets that are sending right now. Such a pocket stops at its next heartbeat (about every 15 s, plus at most one in-flight ZeptoMail request). Mail already handed to ZeptoMail stays sent.
 
 ```bash
 curl -X DELETE https://YOUR_WORKER/api/v1/jobs/JOB_ID \
@@ -223,7 +225,7 @@ curl -X DELETE https://YOUR_WORKER/api/v1/jobs/JOB_ID \
 
 ### Cancel many pending jobs (signup / unsubscribe)
 
-Cancel by job id and/or the idempotency key used when the job was scheduled (`platform-auto-{automationId}-{email}`). Pending rows become `canceled`; already-sending jobs are left alone.
+Cancel by job id and/or the idempotency key used when the job was scheduled (`platform-auto-{automationId}-{email}`). Pending rows become `canceled`; already-sending standalone jobs are left alone. A campaign id behaves as in the cancel above.
 
 ```bash
 curl -X POST https://YOUR_WORKER/api/v1/jobs/cancel \
@@ -231,6 +233,17 @@ curl -X POST https://YOUR_WORKER/api/v1/jobs/cancel \
   -H "Content-Type: application/json" \
   -d '{"jobIds":["JOB_ID"],"idempotencyKeys":["platform-auto-AUTO_ID-user@example.com"]}'
 ```
+
+### Remove recipients (unsubscribe)
+
+```bash
+curl -X POST https://YOUR_WORKER/api/v1/jobs/JOB_ID/recipients/remove \
+  -H "Authorization: Bearer fb_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"emails":["user@example.com"]}'
+```
+
+`emails` has 1 to 50,000 addresses. The response has `jobId`, `status`, `recipientCount`, `recipients` and `notRemoved`: addresses still on the campaign because their pocket does not exist yet or is already sending. `409` if the job is not found or not pending.
 
 ### Change the text of scheduled jobs (automation edited)
 
@@ -306,7 +319,7 @@ curl -X POST https://YOUR_WORKER/api/internal/process/email/JOB_ID \
 ## Scheduling: Trigger.dev
 
 Per scheduled job, the worker calls Trigger.dev with `delay: sendAt`.
-At that time Trigger hits `POST /api/internal/process/email/{id}` (or `/sms/{id}`).
+At that time Trigger hits `POST /api/internal/process/email/{id}` (or `/sms/{id}`). The `send-sms-job` task allows 360 s; the SMS route allows 300 s.
 
 **Vercel env:** `TRIGGER_SECRET_KEY` is required for delayed email (`/schedule`, `/jobs/batch`); SMS scheduling does not need it. Without it the worker returns **503** instead of pretending the job is queued.
 
@@ -328,10 +341,12 @@ Per-job runs can get lost: a trigger call that failed, a step cut off by the Ver
 
 Every 5 minutes (production only) Trigger.dev calls `POST /api/internal/drain/email`, which:
 
-- heals open campaigns that are due (never one planned for later),
+- heals open campaigns that are due (never one planned for later) and fills in missing pockets only once a campaign is 2 minutes old (`HEAL_MIN_PARENT_AGE_MS`); a campaign whose pockets all finished is closed even if two finished at the same moment,
+- closes SMS jobs stuck in `processing` for over 10 min (never re-sent; response field `smsStaleClosed`),
 - resumes send jobs stuck in `processing` for 6+ min (a Vercel function stops after 300 s),
 - runs pending send jobs whose work has been due for 5+ min with nobody touching them; jobs waiting for a planned retry are left alone,
 - starts at most one unstarted pocket per campaign, and none while another pocket of it is sending,
+- reads standalone emails separately from campaign pockets, so a big campaign cannot crowd them out,
 - touches only jobs sent or active in the **last 24 h**. Older ones stay for the owner (`POST /api/ops/drain`), so the net never sends weeks-old drip mail,
 - stops starting new jobs after 200 s; the rest go in the next run.
 
