@@ -625,6 +625,18 @@ export async function processSmsJobById(
   return processClaimedSmsJob(claimed);
 }
 
+/** Safety-net step of the email drain: closes stale SMS jobs, never throws. */
+export async function closeStaleSmsForDrain(
+  close: typeof failStaleSmsJobs = failStaleSmsJobs,
+): Promise<number> {
+  try {
+    return (await close()).failed;
+  } catch (error) {
+    console.error("drain: stale SMS cleanup failed", error);
+    return 0;
+  }
+}
+
 export async function findPendingSmsJobs(limit = 20): Promise<SmsJob[]> {
   const supabase = getSupabaseAdmin();
   const now = new Date().toISOString();

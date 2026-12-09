@@ -8,6 +8,7 @@ import { isInvalidDeliveryError } from "@/lib/deliveries/stats";
 import {
   getDeliveriesForJob,
   getDeliveriesForJobs,
+  getDeliveriesForJobsNarrow,
   insertPendingDeliveries,
   markDeliveriesCanceled,
   movePendingDelivery,
@@ -539,84 +540,105 @@ export async function refreshCampaignParent(
   parentId: string,
   keepRow = true,
 ): Promise<EmailJob | null> {
-  const parent = keepRow
-    ? await getJobById(parentId)
-    : await getJobById(parentId, PARENT_STATE_SELECT);
+  const readParent = () =>
+    keepRow
+      ? getJobById(parentId)
+      : getJobById(parentId, PARENT_STATE_SELECT);
+  let parent = await readParent();
   if (!parent || !isCampaignJob(parent)) {
     return keepRow ? parent : null;
   }
 
-  const children = await listChildJobs(
-    parentId,
-    keepRow ? "*" : CHILD_STATE_SELECT,
-  );
-  const sent = children.reduce((sum, child) => sum + child.sent_count, 0);
-  let failed = children.reduce((sum, child) => sum + child.failed_count, 0);
-  try {
-    const parentDeliveries = await getDeliveriesForJob(parent.id, parent.tenant_id);
-    failed += parentDeliveries.filter((row) =>
-      isInvalidDeliveryError(row.error),
-    ).length;
-  } catch (error) {
-    console.error("refreshCampaignParent invalid count:", error);
-  }
-
-  const status = campaignStatusFromChildren(
-    parent.status,
-    parent.recipients,
-    children,
-  );
-  const uncovered = uncoveredRecipients(parent.recipients, children).length > 0;
-  const allDone =
-    !uncovered &&
-    children.length > 0 &&
-    children.every(
-      (child) =>
-        child.status === "sent" ||
-        child.status === "failed" ||
-        child.status === "canceled",
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; ; attempt++) {
+    const children = await listChildJobs(
+      parentId,
+      keepRow ? "*" : CHILD_STATE_SELECT,
     );
-  const sentAt =
-    allDone && sent > 0
-      ? children
-          .map((child) => child.sent_at)
-          .filter((value): value is string => Boolean(value))
-          .sort()
-          .at(-1) ?? new Date().toISOString()
-      : allDone
-        ? parent.sent_at
-        : null;
+    const sent = children.reduce((sum, child) => sum + child.sent_count, 0);
+    let failed = children.reduce((sum, child) => sum + child.failed_count, 0);
+    try {
+      const parentDeliveries = await getDeliveriesForJobsNarrow(
+        [parent.id],
+        parent.tenant_id,
+        "id, recipient, error",
+      );
+      failed += parentDeliveries.filter((row) =>
+        isInvalidDeliveryError(row.error),
+      ).length;
+    } catch (error) {
+      console.error("refreshCampaignParent invalid count:", error);
+    }
 
-  const supabase = getSupabaseAdmin();
-  const updatedAt = new Date().toISOString();
-  const { data, error } = await supabase
-    .from("email_jobs")
-    .update({
-      status,
-      sent_count: sent,
-      failed_count: failed,
-      sent_at: sentAt,
-      updated_at: updatedAt,
-    })
-    .eq("id", parentId)
-    .select("id")
-    .maybeSingle();
+    const status = campaignStatusFromChildren(
+      parent.status,
+      parent.recipients,
+      children,
+    );
+    const uncovered = uncoveredRecipients(parent.recipients, children).length > 0;
+    const allDone =
+      !uncovered &&
+      children.length > 0 &&
+      children.every(
+        (child) =>
+          child.status === "sent" ||
+          child.status === "failed" ||
+          child.status === "canceled",
+      );
+    const sentAt =
+      allDone && sent > 0
+        ? children
+            .map((child) => child.sent_at)
+            .filter((value): value is string => Boolean(value))
+            .sort()
+            .at(-1) ?? new Date().toISOString()
+        : allDone
+          ? parent.sent_at
+          : null;
 
-  if (error) {
-    throw new Error(error.message);
-  }
+    const updatedAt = new Date().toISOString();
+    // Conditional on the status we read: a cancel or another refresh that
+    // landed in between must not be overwritten by this stale result.
+    const { data, error } = await getSupabaseAdmin()
+      .from("email_jobs")
+      .update({
+        status,
+        sent_count: sent,
+        failed_count: failed,
+        sent_at: sentAt,
+        updated_at: updatedAt,
+      })
+      .eq("id", parentId)
+      .eq("status", parent.status)
+      .select("id")
+      .maybeSingle();
 
-  if (!keepRow) return null;
-  return data
-    ? {
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    if (data) {
+      if (!keepRow) return null;
+      return {
         ...parent,
         status,
         sent_count: sent,
         failed_count: failed,
         sent_at: sentAt,
         updated_at: updatedAt,
-      }
-    : parent;
+      };
+    }
+
+    const fresh = await readParent();
+    if (!fresh || !isCampaignJob(fresh)) {
+      return keepRow ? fresh : null;
+    }
+    parent = fresh;
+    if (attempt >= MAX_ATTEMPTS) {
+      console.error("refreshCampaignParent: conditional update kept losing", parentId);
+      return keepRow ? parent : null;
+    }
+  }
 }
 
 export async function resolveSendContent(job: EmailJob): Promise<{

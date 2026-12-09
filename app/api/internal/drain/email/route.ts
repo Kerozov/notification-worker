@@ -6,6 +6,7 @@ import {
 import { healOpenCampaigns } from "@/lib/jobs/campaign";
 import { SAFETY_NET_WINDOW_MS } from "@/lib/jobs/drain";
 import { processPendingJobs } from "@/lib/jobs/process";
+import { closeStaleSmsForDrain } from "@/lib/jobs/process-sms";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
 import { LAST_DRAIN_KEY } from "@/lib/ops/health";
 
@@ -15,6 +16,7 @@ async function drain() {
   const options = { windowMs: SAFETY_NET_WINDOW_MS };
   const healed = await healOpenCampaigns(10, options);
   const processed = await processPendingJobs(30, options);
+  const smsStaleClosed = await closeStaleSmsForDrain();
   // Heartbeat for /api/ops/health: Jarvis warns when the drain goes quiet.
   const at = new Date().toISOString();
   await getSupabaseAdmin()
@@ -24,6 +26,7 @@ async function drain() {
     channel: "email" as const,
     healedCampaigns: healed.campaigns,
     createdSendJobs: healed.created,
+    smsStaleClosed,
     ...processed,
   };
 }
